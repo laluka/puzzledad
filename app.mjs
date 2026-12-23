@@ -1,11 +1,16 @@
-import { currentCutVersion, generatePuzzle, levels, randomFrom, shapes, shuffle } from './geometry.mjs?v=3'
-import { keepOnTable, layoutTable } from './layout.mjs?v=3'
+import { currentCutVersion, generatePuzzle, levels, randomFrom, shapes, shuffle } from './geometry.mjs?v=4'
+import { layoutTable } from './layout.mjs?v=4'
+import { atPoint, positionOf, matchGroups, onTable, validGroups } from './groups.mjs'
+import { createRenderer } from './renderer.mjs'
 import { starterPhotos } from './photos.mjs'
 
 const $ = id => document.getElementById(id)
 const board = $('board')
 const stage = $('stage')
 const looseLayer = $('loose-layer')
+const renderer = createRenderer($('table-image'), $('moving-image'))
+const thumbnail = $('thumbnail')
+const corners = ['top-left', 'top-right', 'bottom-left', 'bottom-right']
 const setup = $('setup-dialog')
 const results = $('results-dialog')
 const preview = $('reference-dialog')
@@ -95,6 +100,9 @@ function newGame(photoId, settings, generated) {
     started: false,
     paused: false,
     guide: true,
+    thumbnail: false,
+    corner: 'top-right',
+    groups: [],
     frame: true,
     edges: false,
   }
@@ -125,7 +133,10 @@ function loadPuzzle() {
         ids.has(Number(id)) && Number.isInteger(turn) && turn >= 0 && turn < 4))
       const rotationSeed = Number.isInteger(saved.rotationSeed) ? saved.rotationSeed : saved.seed ^ 0x61c88647
       const frame = saved.frame !== false
-      return { game: { ...saved, cutVersion, positions, depth, orientation, rotationSeed, turns, frame }, puzzle: generated }
+      const guide = saved.guide !== false
+      const thumbnail = !guide && saved.thumbnail === true
+      const corner = corners.includes(saved.corner) ? saved.corner : 'top-right'
+      return { game: { ...saved, cutVersion, positions, depth, orientation, rotationSeed, turns, frame, guide, thumbnail, corner }, puzzle: generated }
     }
   }
   const settings = {
@@ -144,9 +155,8 @@ let gesture = null
 let layout = null
 let camera = null
 let zoom = 1
-const looseNodes = new Map()
-const piecePositions = new Map()
-const rotations = new WeakMap()
+const groups = new Set()
+const byId = new Map()
 let initialTurns = []
 let importing = false
 let dragDepth = 0
@@ -261,38 +271,42 @@ function renderPhotoShelf(photos) {
   photoList.replaceChildren(...items)
 }
 
-function pieceGraphic(id) {
-  const group = svg('g', { class: 'piece-graphic', 'aria-hidden': 'true' })
-  group.append(
-    svg('use', { href: '#source-photo', 'clip-path': 'url(#clip-' + id + ')' }),
-    svg('use', { href: '#shape-' + id, class: 'piece-outline' }),
-  )
-  return group
+let paintFrame = 0
+let tableDirty = false
+let rotation = null
+
+function repaint(table = true) {
+  tableDirty ||= table
+  if (!paintFrame) paintFrame = requestAnimationFrame(paint)
 }
 
-function renderGeometry() {
-  const { width, height, pieces } = puzzle
-  const source = svg('image', {
-    id: 'source-photo', href: activePhoto().source, width, height, preserveAspectRatio: 'xMidYMid slice',
-  })
-  const definitions = [source]
-  for (const piece of pieces) {
-    const route = svg('path', { id: 'shape-' + piece.id, d: piece.path })
-    const clip = svg('clipPath', { id: 'clip-' + piece.id })
-    clip.append(svg('use', { href: '#shape-' + piece.id }))
-    definitions.push(route, clip)
+function paint(now) {
+  paintFrame = 0
+  if (tableDirty) {
+    tableDirty = false
+    const { x, y, width, height } = camera
+    board.setAttribute('viewBox', [x, y, width, height].join(' '))
+    renderer.drawTable(camera, puzzle, game, groups, selected?.group)
   }
-  $('photo-definitions').replaceChildren(...definitions)
-  $('outline-layer').replaceChildren(...pieces.map(piece => svg('use', { href: '#shape-' + piece.id })))
-  const target = $('board-target')
-  target.setAttribute('width', width)
-  target.setAttribute('height', height)
-}
-
-function drawSolved(id) {
-  const graphic = pieceGraphic(id)
-  graphic.classList.add('solved-piece')
-  $('solved-layer').append(graphic)
+  let moving = selected?.group
+  if (moving) {
+    let pose = moving
+    if (rotation) {
+      const t = Math.max(0, 1 - (now - rotation.start) / 155)
+      const turns = moving.turns - t ** 3
+      const angle = turns * Math.PI / 2
+      const p = puzzle.pieces[selected.id]
+      const center = positionOf(moving, p)
+      pose = { ids: moving.ids, turns,
+        x: center.x - p.x * Math.cos(angle) + p.y * Math.sin(angle),
+        y: center.y - p.x * Math.sin(angle) - p.y * Math.cos(angle) }
+      if (t > 0) repaint(false)
+      else rotation = null
+    }
+    transform(moving.node, pose)
+    moving = pose
+  }
+  renderer.drawMoving(camera, moving)
 }
 
 function renderBoardState() {
@@ -300,12 +314,19 @@ function renderBoardState() {
   $('progress-text').textContent = placed.size + ' / ' + count
   $('progress').max = count
   $('progress').value = placed.size
-  board.classList.toggle('no-guide', !game.guide)
   board.classList.toggle('no-frame', !game.frame)
   board.classList.toggle('complete', complete())
   board.setAttribute('tabindex', game.paused ? '-1' : '0')
-  for (const node of looseNodes.values()) node.setAttribute('tabindex', game.paused ? '-1' : '0')
-  $('guide-toggle').setAttribute('aria-pressed', String(game.guide))
+  for (const { node } of groups) node.setAttribute('tabindex', game.paused ? '-1' : '0')
+  const mode = game.guide ? 'background' : game.thumbnail ? 'thumbnail' : 'hidden'
+  for (const input of $('guide-options').querySelectorAll('input')) {
+    input.checked = input.value === (input.name === 'guide' ? mode : game.corner)
+  }
+  $('corner-options').hidden = !game.thumbnail
+  $('guide-toggle').title = 'Photo guide · ' + mode
+  $('guide-toggle').classList.toggle('enabled', mode !== 'hidden')
+  thumbnail.hidden = !game.thumbnail || complete()
+  thumbnail.dataset.corner = game.corner
   $('frame-toggle').setAttribute('aria-pressed', String(game.frame))
   $('edge-toggle').setAttribute('aria-pressed', String(game.edges))
   for (const id of ['guide-toggle', 'frame-toggle', 'edge-toggle', 'shuffle']) $(id).hidden = complete()
@@ -317,6 +338,7 @@ function renderBoardState() {
   $('pause-overlay').hidden = !game.paused
   $('show-results').hidden = !complete()
   renderTime()
+  repaint()
 }
 
 function setView(centerX, centerY) {
@@ -326,11 +348,11 @@ function setView(centerX, centerY) {
   const x = Math.max(view.x, Math.min(view.x + view.width - width, centerX - width / 2))
   const y = Math.max(view.y, Math.min(view.y + view.height - height, centerY - height / 2))
   camera = { x, y, width, height }
-  board.setAttribute('viewBox', [x, y, width, height].join(' '))
   board.toggleAttribute('data-zoomed', zoom > 1)
   $('zoom-out').disabled = zoom === 1
   $('zoom-fit').disabled = zoom === 1
   $('zoom-in').disabled = zoom === 4
+  repaint()
 }
 
 function viewCenter() {
@@ -340,6 +362,7 @@ function viewCenter() {
 function zoomTable(multiplier, point = viewCenter()) {
   const priorZoom = zoom
   zoom = Math.max(1, Math.min(4, zoom * multiplier))
+  if (zoom < 1.00001) zoom = 1
   if (zoom === priorZoom) return
   const center = viewCenter()
   const ratio = priorZoom / zoom
@@ -349,126 +372,104 @@ function zoomTable(multiplier, point = viewCenter()) {
 function refreshLayout(resetView = false) {
   const center = camera && !resetView ? viewCenter() : { x: puzzle.width / 2, y: puzzle.height / 2 }
   if (resetView) zoom = 1
-  layout = layoutTable(puzzle, stage.clientWidth, stage.clientHeight, game.order, initialTurns,
+  const { width, height } = board.getBoundingClientRect()
+  renderer.resize(width, height)
+  layout = layoutTable(puzzle, width, height, game.order, initialTurns,
     document.fullscreenElement === document.documentElement)
   setView(center.x, center.y)
-  for (const id of looseNodes.keys()) {
-    const position = game.positions[id] || layout.positions.get(id)
-    movePiece(id, keepOnTable(puzzle.pieces[id], position, layout.view, turnsFor(id)))
-  }
+  renderLoose()
 }
 
-function movePiece(id, position) {
-  const piece = puzzle.pieces[id]
-  piecePositions.set(id, position)
-  const node = looseNodes.get(id)
-  node.setAttribute('transform', 'translate(' + (position.x - piece.x) + ' ' +
-    (position.y - piece.y) + ')')
+function transform(node, pose) {
+  node.setAttribute('transform', 'translate(' + pose.x + ' ' + pose.y + ') rotate(' + pose.turns * 90 + ')')
 }
 
-function setAngle(rotor, piece, angle) {
-  rotor.dataset.angle = angle
-  rotor.setAttribute('transform', 'rotate(' + [angle, piece.x, piece.y].join(' ') + ')')
-}
-
-function animateRotation(rotor, piece, turns) {
-  const previous = rotations.get(rotor)
-  if (previous) cancelAnimationFrame(previous.frame)
-  if (reduceMotion()) {
-    rotations.delete(rotor)
-    setAngle(rotor, piece, turns * 90)
-    return
-  }
-  const from = Number(rotor.dataset.angle)
-  const to = (previous?.to ?? from) + 90
-  const start = performance.now()
-  const motion = { to, frame: 0 }
-  function update(now) {
-    if (!rotor.isConnected) return
-    const progress = Math.max(0, Math.min(1, (now - start) / 155))
-    if (progress === 1) {
-      setAngle(rotor, piece, turns * 90)
-      rotations.delete(rotor)
-      return
-    }
-    const eased = 1 - (1 - progress) ** 3
-    setAngle(rotor, piece, from + (to - from) * eased)
-    motion.frame = requestAnimationFrame(update)
-  }
-  rotations.set(rotor, motion)
-  motion.frame = requestAnimationFrame(update)
-}
-
-function labelPiece(node, piece, turns) {
-  const label = (piece.edge ? 'Edge piece ' : 'Piece ') + (piece.id + 1)
+function labelGroup(group) {
+  const piece = puzzle.pieces[group.ids[0]]
+  const label = group.ids.length > 1 ? group.ids.length + ' joined pieces' :
+    (piece.edge ? 'Edge piece ' : 'Piece ') + (piece.id + 1)
   const orientation = game.orientation === 'shuffled'
-    ? (turns ? ', rotated ' + turns * 90 + ' degrees' : ', upright')
+    ? (group.turns ? ', rotated ' + group.turns * 90 + ' degrees' : ', upright')
     : ''
-  node.setAttribute('aria-label', label + orientation)
+  group.node.setAttribute('aria-label', label + orientation)
+}
+
+function addGroup(group) {
+  const node = svg('g', {
+    class: 'loose-piece', role: 'button', tabindex: game.paused ? '-1' : '0', 'aria-pressed': 'false',
+  })
+  group.node = node
+  groups.add(group)
+  for (const id of group.ids) {
+    byId.set(id, group)
+    node.append(svg('path', { d: puzzle.pieces[id].path, 'data-piece': id, class: 'hit-piece', 'aria-hidden': 'true' }))
+  }
+  labelGroup(group)
+  transform(node, group)
+  looseLayer.append(node)
 }
 
 function renderLoose() {
-  const available = game.order.filter(id => !placed.has(id) && (!game.edges || puzzle.pieces[id].edge))
+  groups.clear()
+  byId.clear()
+  looseLayer.replaceChildren()
+  const members = new Map()
+  for (const ids of game.groups) for (const id of ids) members.set(id, ids)
+  const available = game.order.filter(id => !placed.has(id) && (!members.has(id) || members.get(id)[0] === id))
   available.sort((a, b) => (game.positions[a]?.depth || 0) - (game.positions[b]?.depth || 0))
-  looseNodes.clear()
-  piecePositions.clear()
   for (const id of available) {
-    const piece = puzzle.pieces[id]
-    const turns = turnsFor(id)
-    const node = svg('g', {
-      class: 'loose-piece', 'data-piece': id, role: 'button', tabindex: game.paused ? '-1' : '0',
-      'aria-pressed': 'false',
-    })
-    labelPiece(node, piece, turns)
-    const rotor = svg('g')
-    setAngle(rotor, piece, turns * 90)
-    rotor.append(pieceGraphic(id), svg('path', { d: piece.path, class: 'hit-piece', 'aria-hidden': 'true' }))
-    node.append(rotor)
-    looseNodes.set(id, node)
-    const position = game.positions[id] || layout.positions.get(id)
-    movePiece(id, keepOnTable(piece, position, layout.view, turns))
+    const ids = members.get(id) || [id]
+    if (game.edges && !ids.some(member => puzzle.pieces[member].edge)) continue
+    const point = game.positions[id] || layout.positions.get(id)
+    const group = { ids, ...atPoint(puzzle.pieces[id], point, turnsFor(id)) }
+    Object.assign(group, onTable(group, puzzle.pieces, layout.view))
+    addGroup(group)
   }
-  looseLayer.replaceChildren(...looseNodes.values())
-  if (game.edges && !available.length && !complete()) {
+  if (game.edges && !groups.size && !complete()) {
     announce('All edge pieces are placed. Turn off the edge filter to see the rest.')
   }
+  repaint()
 }
 
 function renderAll() {
-  looseNodes.clear()
   makeInitialTurns()
-  renderGeometry()
-  $('solved-layer').replaceChildren()
-  for (const { id } of game.placements) drawSolved(id)
+  game.groups = validGroups(game.groups, puzzle.pieces, placed)
+  $('board-target').setAttribute('width', puzzle.width)
+  $('board-target').setAttribute('height', puzzle.height)
+  thumbnail.src = activePhoto().source
+  thumbnail.style.aspectRatio = puzzle.width + ' / ' + puzzle.height
+  renderer.load(activePhoto(), puzzle, repaint, () => toast('Could not load the puzzle photo.'))
   refreshLayout(true)
-  renderLoose()
   renderBoardState()
 }
 
 function clearSelection({ restore = true, focus = false } = {}) {
   if (!selected) return
-  const { id, origin } = selected
-  const node = looseNodes.get(id)
+  const { group, origin } = selected
   selected = null
+  rotation = null
   board.removeAttribute('data-selected')
-  node?.setAttribute('aria-pressed', 'false')
-  if (restore && node) movePiece(id, origin)
-  if (focus) node?.focus({ preventScroll: true })
+  group.node.setAttribute('aria-pressed', 'false')
+  if (restore) Object.assign(group, origin)
+  transform(group.node, group)
+  if (focus) group.node.focus({ preventScroll: true })
+  repaint()
 }
 
 function selectPiece(id, keyboard) {
-  clearSelection()
-  const node = looseNodes.get(id)
-  selected = { id, origin: piecePositions.get(id) }
-  node.setAttribute('aria-pressed', 'true')
-  if (keyboard) board.focus({ preventScroll: true })
-  looseLayer.append(node)
-  board.setAttribute('data-selected', '')
-  if (keyboard) {
-    announce('Piece selected. Use the arrow keys to move it and Enter to place it.')
-  } else {
-    announce('Piece selected.')
-  }
+  const group = byId.get(id)
+  if (selected?.group !== group) {
+    clearSelection()
+    selected = { id, group, origin: { x: group.x, y: group.y } }
+    group.node.setAttribute('aria-pressed', 'true')
+    groups.delete(group)
+    groups.add(group)
+    looseLayer.append(group.node)
+    board.setAttribute('data-selected', '')
+    repaint()
+  } else selected.id = id
+  board.focus({ preventScroll: true })
+  announce(keyboard ? 'Piece selected. Use the arrow keys to move it and Enter to place it.' : 'Piece selected.')
   beginClock()
 }
 
@@ -478,10 +479,6 @@ function boardPoint(clientX, clientY) {
     x: camera.x + (clientX - rect.left) * camera.width / rect.width,
     y: camera.y + (clientY - rect.top) * camera.height / rect.height,
   }
-}
-
-function closeToTarget(piece, point) {
-  return Math.hypot(point.x - piece.x, point.y - piece.y) <= piece.snap
 }
 
 function playSnapEffect(piece) {
@@ -500,40 +497,74 @@ function playSnapEffect(piece) {
   }).finished.then(() => spark.remove(), () => spark.remove())
 }
 
-function finishMove(id, point, keyboard = false) {
+function saveGroup(group) {
+  const depth = ++game.depth
+  for (const id of group.ids) {
+    game.positions[id] = { ...positionOf(group, puzzle.pieces[id]), depth }
+    if (game.orientation === 'shuffled') game.turns[id] = group.turns
+  }
+  persist()
+}
+
+function finishMove(keyboard = false, rotating = false) {
+  const { id, group } = selected
   const piece = puzzle.pieces[id]
-  const turns = turnsFor(id)
-  const centered = closeToTarget(piece, point)
-  clearSelection({ restore: false })
-  const loose = looseNodes.get(id)
-  if (!centered || turns) {
-    const position = keepOnTable(piece, point, layout.view, turns)
-    game.positions[id] = { ...position, depth: ++game.depth }
-    movePiece(id, position)
-    if (point.x >= 0 && point.x <= puzzle.width && point.y >= 0 && point.y <= puzzle.height) {
-      board.classList.add('miss')
-      clearTimeout(missTimeout)
-      missTimeout = setTimeout(() => board.classList.remove('miss'), 300)
-      announce(centered ? 'Rotate this piece clockwise until it is upright.' : 'Piece moved. It fits somewhere else.')
+  const fits = pose => !pose.turns && Math.hypot(pose.x, pose.y) <= piece.snap
+  const result = fits(group) ? group : matchGroups(group, byId, puzzle.pieces)
+  const joined = result.ids.length > group.ids.length
+  if (!fits(result) && !joined) {
+    Object.assign(group, onTable(group, puzzle.pieces, layout.view))
+    if (rotating) {
+      selected.origin = { x: group.x, y: group.y }
+      rotation = reduceMotion() ? null : { start: performance.now() }
+      labelGroup(group)
+      announce(group.turns ? 'Rotated clockwise to ' + group.turns * 90 + ' degrees.' : 'Piece upright.')
+      repaint(false)
+    } else {
+      clearSelection({ restore: false, focus: keyboard })
+      const point = positionOf(group, piece)
+      if (point.x >= 0 && point.x <= puzzle.width && point.y >= 0 && point.y <= puzzle.height) {
+        board.classList.add('miss')
+        clearTimeout(missTimeout)
+        missTimeout = setTimeout(() => board.classList.remove('miss'), 300)
+        announce(group.turns ? 'Rotate the piece until upright.' : 'Piece moved. It fits somewhere else.')
+      }
     }
-    if (keyboard) loose.focus({ preventScroll: true })
-    persist()
+    saveGroup(group)
     return
   }
 
-  placed.add(id)
-  game.placements.push({ id, at: elapsedTime() })
-  delete game.positions[id]
-  delete game.turns[id]
-  const next = loose.nextElementSibling || looseLayer.firstElementChild
-  loose.remove()
-  looseNodes.delete(id)
-  piecePositions.delete(id)
-  drawSolved(id)
+  clearSelection({ restore: false })
+  const removed = new Set(result.ids.map(member => byId.get(member)))
+  for (const old of removed) {
+    groups.delete(old)
+    old.node.remove()
+    for (const member of old.ids) byId.delete(member)
+  }
+  game.groups = game.groups.filter(ids => !result.ids.includes(ids[0]))
+  if (!fits(result)) {
+    Object.assign(result, onTable(result, puzzle.pieces, layout.view))
+    game.groups.push(result.ids)
+    addGroup(result)
+    saveGroup(result)
+    const point = positionOf(result, piece)
+    playSnapEffect({ ...point, snap: piece.snap })
+    announce(result.ids.length + ' pieces joined. Move them together.')
+    if (keyboard) result.node.focus({ preventScroll: true })
+    return
+  }
+
+  const at = elapsedTime()
+  for (const member of result.ids) {
+    placed.add(member)
+    game.placements.push({ id: member, at })
+    delete game.positions[member]
+    delete game.turns[member]
+  }
   playSnapEffect(piece)
   if (complete()) {
     stopClock()
-    game.elapsed = game.placements.at(-1).at
+    game.elapsed = at
   }
   renderBoardState()
   persist()
@@ -543,28 +574,16 @@ function finishMove(id, point, keyboard = false) {
     setView(puzzle.width / 2, puzzle.height / 2)
     openResults()
   } else if (keyboard) {
-    if (next?.isConnected) next.focus({ preventScroll: true })
-    else $('edge-toggle').focus({ preventScroll: true })
+    const next = looseLayer.firstElementChild || $('edge-toggle')
+    next.focus({ preventScroll: true })
   }
 }
 
-function rotatePiece(id, keyboard = false) {
+function rotatePiece(keyboard = false) {
+  const { id, group } = selected
   const piece = puzzle.pieces[id]
-  const turns = (turnsFor(id) + 1) % 4
-  game.turns[id] = turns
-  const node = looseNodes.get(id)
-  labelPiece(node, piece, turns)
-  const position = keepOnTable(piece, piecePositions.get(id), layout.view, turns)
-  if (!turns && closeToTarget(piece, position)) {
-    finishMove(id, position, keyboard)
-    return
-  }
-  animateRotation(node.firstElementChild, piece, turns)
-  movePiece(id, position)
-  selected.origin = keepOnTable(piece, selected.origin, layout.view, turns)
-  game.positions[id] = { ...selected.origin, depth: ++game.depth }
-  persist()
-  announce(turns ? 'Rotated clockwise to ' + turns * 90 + ' degrees.' : 'Piece upright.')
+  Object.assign(group, atPoint(piece, positionOf(group, piece), (group.turns + 1) % 4))
+  finishMove(keyboard, true)
 }
 
 function keepInView(point) {
@@ -579,20 +598,16 @@ function keepInView(point) {
 
 board.addEventListener('keydown', event => {
   if (game.paused) return
-  const loose = event.target.closest('[data-piece]')
+  if (gesture) return
+  const loose = event.target.closest('.loose-piece')
   const enter = event.key === 'Enter' || event.key === ' '
-  if (loose && enter) {
+  const rotate = game.orientation === 'shuffled' && event.key.toLowerCase() === 'r' && !event.ctrlKey && !event.metaKey
+  if (loose && (enter || rotate)) {
     event.preventDefault()
-    const id = Number(loose.dataset.piece)
+    const id = Number(loose.firstElementChild.dataset.piece)
     selectPiece(id, true)
-    keepInView(piecePositions.get(id))
-    return
-  }
-  const rotate = event.key.toLowerCase() === 'r' && !event.ctrlKey && !event.metaKey
-  if ((loose || selected) && game.orientation === 'shuffled' && rotate) {
-    event.preventDefault()
-    if (loose) selectPiece(Number(loose.dataset.piece), true)
-    rotatePiece(selected.id, true)
+    keepInView(positionOf(selected.group, puzzle.pieces[id]))
+    if (rotate) rotatePiece(true)
     return
   }
   if (!selected) return
@@ -600,43 +615,48 @@ board.addEventListener('keydown', event => {
     clearSelection({ focus: event.key === 'Escape' })
     return
   }
-  const { id } = selected
-  if (enter) {
+  if (enter || rotate) {
     event.preventDefault()
-    finishMove(id, piecePositions.get(id), true)
+    if (rotate) rotatePiece(true)
+    else finishMove(true)
     return
   }
   const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key]
   if (!direction) return
   event.preventDefault()
+  const { id, group } = selected
   const piece = puzzle.pieces[id]
-  const position = piecePositions.get(id)
   const step = piece.snap * (event.shiftKey ? 3.4 : .48)
-  const next = keepOnTable(piece, {
-    x: position.x + step * direction[0], y: position.y + step * direction[1],
-  }, layout.view, turnsFor(id))
-  movePiece(id, next)
-  keepInView(next)
+  group.x += step * direction[0]
+  group.y += step * direction[1]
+  Object.assign(group, onTable(group, puzzle.pieces, layout.view))
+  repaint(false)
+  keepInView(positionOf(group, piece))
 })
 
 board.addEventListener('focusin', event => {
-  const node = event.target.closest('[data-piece]')
-  if (node && node.matches(':focus-visible')) keepInView(piecePositions.get(Number(node.dataset.piece)))
+  const node = event.target.closest('.loose-piece')
+  if (node && node.matches(':focus-visible')) {
+    const id = Number(node.firstElementChild.dataset.piece)
+    keepInView(positionOf(byId.get(id), puzzle.pieces[id]))
+  }
 })
 
 board.addEventListener('pointerdown', event => {
-  if (event.button !== 0 || !event.isPrimary || game.paused) return
+  if (event.button !== 0 || !event.isPrimary || game.paused || gesture) return
   const node = event.target.closest('[data-piece]')
   const id = node ? Number(node.dataset.piece) : null
   const point = boardPoint(event.clientX, event.clientY)
+  const group = byId.get(id)
   gesture = {
-    id, pointer: event.pointerId, point, x: event.clientX, y: event.clientY, center: viewCenter(),
-    scale: camera.width / board.clientWidth, mode: null,
+    id, pointer: event.pointerId, x: event.clientX, y: event.clientY, center: viewCenter(),
+    offset: group && { x: point.x - group.x, y: point.y - group.y },
+    scale: camera.width / board.getBoundingClientRect().width, mode: null,
   }
   board.setPointerCapture(event.pointerId)
 })
 
-board.addEventListener('pointermove', event => {
+function updateGesture(event) {
   if (!gesture || gesture.pointer !== event.pointerId) return
   const dx = event.clientX - gesture.x
   const dy = event.clientY - gesture.y
@@ -644,52 +664,77 @@ board.addEventListener('pointermove', event => {
     if (gesture.id !== null) {
       gesture.mode = 'piece'
       selectPiece(gesture.id, false)
-      looseNodes.get(gesture.id).setAttribute('data-dragging', '')
-    } else if (zoom > 1) {
-      gesture.mode = 'pan'
-    }
+      rotation = null
+    } else if (zoom > 1) gesture.mode = 'pan'
     if (gesture.mode) board.setAttribute('data-dragging', '')
   }
-  const { mode, id, center, scale } = gesture
+  const { mode, offset, center, scale } = gesture
   if (mode === 'piece') {
-    const { origin } = selected
-    movePiece(id, { x: origin.x + dx * scale, y: origin.y + dy * scale })
+    const point = boardPoint(event.clientX, event.clientY)
+    selected.group.x = point.x - offset.x
+    selected.group.y = point.y - offset.y
+    repaint(false)
   } else if (mode === 'pan') {
     setView(center.x - dx * scale, center.y - dy * scale)
   }
-})
+}
 
-function finishGesture(event, cancelled = false) {
+board.addEventListener('pointermove', event => {
+  if (!thumbnail.hidden) {
+    const { left, top, right, bottom } = thumbnail.getBoundingClientRect()
+    thumbnail.classList.toggle('dim', event.clientX >= left - 12 && event.clientX <= right + 12 &&
+      event.clientY >= top - 12 && event.clientY <= bottom + 12)
+  }
+  updateGesture(event)
+})
+board.addEventListener('pointerleave', () => thumbnail.classList.remove('dim'))
+
+function cancelGesture() {
+  if (!gesture) return
+  const { mode, pointer } = gesture
+  gesture = null
+  board.removeAttribute('data-dragging')
+  if (board.hasPointerCapture(pointer)) board.releasePointerCapture(pointer)
+  if (mode === 'piece') clearSelection()
+}
+
+board.addEventListener('pointerup', event => {
   if (!gesture || gesture.pointer !== event.pointerId) return
+  updateGesture(event)
   const { id, mode } = gesture
   gesture = null
   board.removeAttribute('data-dragging')
-  looseNodes.get(id)?.removeAttribute('data-dragging')
-  if (cancelled) {
-    if (mode === 'piece') clearSelection()
-    return
-  }
-  if (mode === 'piece') {
-    finishMove(id, piecePositions.get(id))
-  } else if (!mode && id !== null) {
+  if (mode === 'piece') finishMove()
+  else if (!mode && id !== null) {
     if (game.orientation === 'shuffled') {
-      if (selected?.id !== id) selectPiece(id, false)
-      rotatePiece(id)
-    } else if (selected?.id === id) clearSelection()
+      selectPiece(id, false)
+      rotatePiece()
+    } else if (selected?.group === byId.get(id)) clearSelection()
     else selectPiece(id, false)
   } else if (!mode && selected) {
-    finishMove(selected.id, boardPoint(event.clientX, event.clientY))
+    const point = boardPoint(event.clientX, event.clientY)
+    const { id, group } = selected
+    Object.assign(group, atPoint(puzzle.pieces[id], point, group.turns))
+    finishMove()
   }
+})
+for (const type of ['pointercancel', 'lostpointercapture']) {
+  board.addEventListener(type, event => {
+    if (gesture?.pointer === event.pointerId) cancelGesture()
+  })
 }
-
-board.addEventListener('pointerup', finishGesture)
-board.addEventListener('pointercancel', event => finishGesture(event, true))
-board.addEventListener('lostpointercapture', event => finishGesture(event, true))
+window.addEventListener('blur', cancelGesture)
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && gesture) cancelGesture()
+})
 board.addEventListener('wheel', event => {
   event.preventDefault()
-  if (gesture || game.paused) return
-  const delta = Math.max(-180, Math.min(180, event.deltaY * (event.deltaMode ? 16 : 1)))
-  zoomTable(Math.exp(-delta / 350), boardPoint(event.clientX, event.clientY))
+  if (gesture?.mode === 'pan' || game.paused) return
+  const scale = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 24 :
+    event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? board.clientHeight : 1
+  const delta = Math.max(-180, Math.min(180, event.deltaY * scale))
+  zoomTable(Math.exp(-delta / 420), boardPoint(event.clientX, event.clientY))
+  if (gesture?.mode === 'piece') updateGesture({ pointerId: gesture.pointer, clientX: event.clientX, clientY: event.clientY })
 }, { passive: false })
 
 $('zoom-in').addEventListener('click', () => zoomTable(1.36))
@@ -697,6 +742,8 @@ $('zoom-out').addEventListener('click', () => zoomTable(1 / 1.36))
 $('zoom-fit').addEventListener('click', () => zoomTable(1 / zoom))
 
 function syncFullscreen() {
+  cancelGesture()
+  clearSelection()
   const active = document.fullscreenElement === document.documentElement
   document.documentElement.classList.toggle('puzzle-fullscreen', active)
   const button = $('fullscreen-toggle')
@@ -726,9 +773,25 @@ $('fullscreen-exit').addEventListener('click', async () => {
 document.addEventListener('fullscreenchange', syncFullscreen)
 if (!document.fullscreenEnabled) $('fullscreen-toggle').disabled = true
 
-$('guide-toggle').addEventListener('click', () => {
-  game.guide = !game.guide
+const guideOptions = $('guide-options')
+function positionOptions() {
+  const button = $('guide-toggle').getBoundingClientRect()
+  guideOptions.style.left = Math.max(8, Math.min(button.left, innerWidth - guideOptions.offsetWidth - 8)) + 'px'
+  guideOptions.style.bottom = innerHeight - button.top + 10 + 'px'
+}
+guideOptions.addEventListener('toggle', event => {
+  if (event.newState === 'open') positionOptions()
+})
+guideOptions.addEventListener('change', event => {
+  const { name, value } = event.target
+  if (name === 'corner') game.corner = value
+  else {
+    game.guide = value === 'background'
+    game.thumbnail = value === 'thumbnail'
+  }
+  thumbnail.classList.remove('dim')
   renderBoardState()
+  positionOptions()
   persist()
 })
 
@@ -749,19 +812,22 @@ $('edge-toggle').addEventListener('click', () => {
 $('shuffle').addEventListener('click', () => {
   clearSelection()
   game.order = shuffle(game.order)
-  game.positions = {}
-  game.turns = {}
+  const joined = new Set(game.groups.flat())
+  for (const id of game.order) {
+    if (joined.has(id)) continue
+    delete game.positions[id]
+    delete game.turns[id]
+  }
   game.rotationSeed = newSeed()
-  game.depth = 0
   makeInitialTurns()
   refreshLayout(true)
-  renderLoose()
   if (!reduceMotion()) looseLayer.animate([{ opacity: .25 }, { opacity: 1 }], { duration: 190 })
   persist()
   announce('Loose pieces shuffled.')
 })
 
 function togglePause() {
+  cancelGesture()
   if (complete()) return
   clearSelection()
   game.paused = !game.paused
@@ -782,6 +848,7 @@ function showDialog(dialog) {
 }
 
 function openSetup(photoId = game.photoId) {
+  cancelGesture()
   clearSelection()
   fillPhotoSelect(photoId)
   countSelect.value = levels.includes(game.count) ? game.count : 150
@@ -861,6 +928,7 @@ $('setup-form').addEventListener('submit', event => {
 })
 
 function openReference() {
+  cancelGesture()
   const photo = activePhoto()
   clearSelection()
   $('preview-title').textContent = photo.name
@@ -1032,11 +1100,8 @@ window.addEventListener('pageshow', syncClock)
 setInterval(renderTime, 350)
 setInterval(() => { if (startedAt !== null) persist() }, 4000)
 const resizeObserver = new ResizeObserver(() => {
-  if (gesture) {
-    looseNodes.get(gesture.id)?.removeAttribute('data-dragging')
-    board.removeAttribute('data-dragging')
-    gesture = null
-  }
+  cancelGesture()
+  if (guideOptions.matches(':popover-open')) positionOptions()
   clearSelection()
   refreshLayout()
 })

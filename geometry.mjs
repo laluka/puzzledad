@@ -159,7 +159,7 @@ function makePiece(vertices, segments, width, height) {
     const next = vertices[(index + 1) % vertices.length]
     return distance(point, next) > .001 && atBorder(point, next)
   })
-  return { path: path + ' Z', bounds, x, y, edge }
+  return { path: path + ' Z', bounds, x, y, edge, vertices, neighbors: [] }
 }
 
 function polygon(vertices, width, height) {
@@ -330,6 +330,43 @@ function mosaic(width, height, count, repeating, random) {
   })
 }
 
+// A shared side identifies a genuine match even when several cuts look alike.
+// Use the original endpoints for curved cuts and half-tile sides for the quadtree.
+function linkNeighbors(pieces, shape) {
+  const sides = new Map()
+  const unit = shape === 'squares' ? Math.min(...pieces.map(p => p.bounds.right - p.bounds.left)) : Infinity
+  function addSide(piece, a, b) {
+    const start = coordinate(a)
+    const end = coordinate(b)
+    if (start === end) return
+    const key = start < end ? start + ':' + end : end + ':' + start
+    const other = sides.get(key)
+    if (!other) {
+      sides.set(key, piece)
+    } else if (piece !== other && !piece.neighbors.includes(other.id)) {
+      piece.neighbors.push(other.id)
+      other.neighbors.push(piece.id)
+    }
+  }
+  pieces.forEach((piece, id) => {
+    piece.id = id
+    const { vertices } = piece
+    vertices.forEach((a, index) => {
+      const b = vertices[(index + 1) % vertices.length]
+      if (distance(a, b) > unit * 1.5) {
+        const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+        addSide(piece, a, mid)
+        addSide(piece, mid, b)
+      } else addSide(piece, a, b)
+    })
+    delete piece.vertices
+  })
+  for (const piece of pieces) {
+    piece.snap = .44 * Math.min(...piece.neighbors.map(id =>
+      Math.hypot(pieces[id].x - piece.x, pieces[id].y - piece.y)))
+  }
+}
+
 export function generatePuzzle(photo, settings) {
   const { count, seed, pattern, cutVersion = currentCutVersion } = settings
   const random = randomFrom(seed)
@@ -349,11 +386,6 @@ export function generatePuzzle(photo, settings) {
   } else {
     pieces = jigsaw(width, height, count, shape, repeating, random, cutVersion)
   }
-  pieces.forEach((piece, id) => {
-    const closest = Math.min(...pieces.filter(other => other !== piece).map(other =>
-      Math.hypot(other.x - piece.x, other.y - piece.y)))
-    piece.id = id
-    piece.snap = closest * .44
-  })
+  linkNeighbors(pieces, shape)
   return { width, height, pieces, shape }
 }

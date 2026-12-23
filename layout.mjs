@@ -29,8 +29,7 @@ function pack(puzzle, view, order, turns) {
   const entries = order.map(id => {
     const piece = puzzle.pieces[id]
     const { left, right, top, bottom } = orientedBounds(piece, turns[id])
-    // Let pieces overlap slightly in the side trays so the picture can fill more of the table.
-    return { id, left, top, width: (right - left) * .5 + gap, height: (bottom - top) * .5 + gap }
+    return { id, left, top, width: right - left + gap, height: bottom - top + gap }
   })
   // Pack the larger pieces first. The shuffled order breaks ties between similar pieces.
   entries.sort((a, b) => Math.round(Math.max(b.width, b.height) / gap) -
@@ -58,7 +57,7 @@ function pack(puzzle, view, order, turns) {
       const score = crowding + (columns * rows - entries.length) / entries.length * .08
       if (!grid || score < grid.score) grid = { columns, rows, crowding, score }
     }
-    if (grid.crowding > 1.3) return null
+    if (grid.crowding > 1) return null
     entries.forEach((entry, index) => {
       const row = Math.floor(index / grid.columns)
       const rowCount = Math.min(grid.columns, entries.length - row * grid.columns)
@@ -113,13 +112,4 @@ export function layoutTable(puzzle, width, height, order, turns = [], fullscreen
     }
   }
   return best
-}
-
-export function keepOnTable(piece, point, view, turns = 0) {
-  const { left, right, top, bottom } = orientedBounds(piece, turns)
-  const pad = 3
-  return {
-    x: Math.max(view.x - left + pad, Math.min(view.x + view.width - right - pad, point.x)),
-    y: Math.max(view.y - top + pad, Math.min(view.y + view.height - bottom - pad, point.y)),
-  }
 }
