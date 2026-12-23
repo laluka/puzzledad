@@ -171,7 +171,7 @@ const complete = () => placed.size === puzzle.pieces.length
 const activePhoto = () => findPhoto(game.photoId)
 const elapsedTime = () => game.elapsed + (startedAt === null ? 0 : performance.now() - startedAt)
 const activeDialog = () => setup.open || results.open || preview.open
-const turnsFor = id => game.orientation === 'shuffled' ? (game.turns[id] ?? initialTurns[id]) : 0
+const turnsFor = id => game.turns[id] ?? initialTurns[id] ?? 0
 
 function makeInitialTurns() {
   const random = randomFrom(game.rotationSeed)
@@ -430,9 +430,7 @@ function labelGroup(group) {
   const piece = puzzle.pieces[group.ids[0]]
   const label = group.ids.length > 1 ? group.ids.length + ' joined pieces' :
     (piece.edge ? 'Edge piece ' : 'Piece ') + (piece.id + 1)
-  const orientation = game.orientation === 'shuffled'
-    ? (group.turns ? ', rotated ' + group.turns * 90 + ' degrees' : ', upright')
-    : ''
+  const orientation = group.turns ? ', rotated ' + group.turns * 90 + ' degrees' : ', upright'
   group.node.setAttribute('aria-label', label + orientation)
 }
 
@@ -490,8 +488,12 @@ function clearSelection({ restore = true, focus = false } = {}) {
   selected = null
   rotation = null
   board.removeAttribute('data-selected')
+  board.removeAttribute('data-carrying')
   group.node.setAttribute('aria-pressed', 'false')
-  if (restore) Object.assign(group, origin)
+  if (restore) {
+    Object.assign(group, origin)
+    labelGroup(group)
+  }
   transform(group.node, group)
   if (focus) group.node.focus({ preventScroll: true })
   repaint()
@@ -501,7 +503,7 @@ function selectPiece(id, keyboard) {
   const group = byId.get(id)
   if (selected?.group !== group) {
     clearSelection()
-    selected = { id, group, origin: { x: group.x, y: group.y } }
+    selected = { id, group, origin: { x: group.x, y: group.y, turns: group.turns } }
     group.node.setAttribute('aria-pressed', 'true')
     groups.delete(group)
     groups.add(group)
@@ -541,7 +543,7 @@ function saveGroup(group) {
   const depth = ++game.depth
   for (const id of group.ids) {
     game.positions[id] = { ...positionOf(group, puzzle.pieces[id]), depth }
-    if (game.orientation === 'shuffled') game.turns[id] = group.turns
+    game.turns[id] = group.turns
   }
   persist()
 }
@@ -555,11 +557,8 @@ function finishMove(keyboard = false, rotating = false) {
   if (!fits(result) && !joined) {
     Object.assign(group, onTable(group, puzzle.pieces, layout.view))
     if (rotating) {
-      selected.origin = { x: group.x, y: group.y }
-      rotation = reduceMotion() ? null : { start: performance.now() }
-      labelGroup(group)
-      announce(group.turns ? 'Rotated clockwise to ' + group.turns * 90 + ' degrees.' : 'Piece upright.')
-      repaint(false)
+      selected.origin = { x: group.x, y: group.y, turns: group.turns }
+      showRotation(group)
     } else {
       clearSelection({ restore: false, focus: keyboard })
       const point = positionOf(group, piece)
@@ -618,11 +617,26 @@ function finishMove(keyboard = false, rotating = false) {
   }
 }
 
+function showRotation(group) {
+  rotation = reduceMotion() ? null : { start: performance.now() }
+  labelGroup(group)
+  announce(group.turns ? 'Rotated clockwise to ' + group.turns * 90 + ' degrees.' : 'Piece upright.')
+  repaint(false)
+}
+
 function rotatePiece(keyboard = false) {
-  const { id, group } = selected
+  const { id, group, grip } = selected
   const piece = puzzle.pieces[id]
-  Object.assign(group, atPoint(piece, positionOf(group, piece), (group.turns + 1) % 4))
-  finishMove(keyboard, true)
+  const next = atPoint(piece, positionOf(group, piece), (group.turns + 1) % 4)
+  if (grip) {
+    // Preserve the pointer's offset from the grabbed member's center.
+    // Snapping and saving wait for the drop, so Escape can undo the turn.
+    grip.x += group.x - next.x
+    grip.y += group.y - next.y
+  }
+  Object.assign(group, next)
+  if (grip) showRotation(group)
+  else finishMove(keyboard, true)
 }
 
 function keepInView(point) {
@@ -636,10 +650,10 @@ function keepInView(point) {
 }
 
 board.addEventListener('keydown', event => {
-  if (game.paused || gesture) return
+  const rotate = event.key.toLowerCase() === 'r' && !event.ctrlKey && !event.metaKey
+  if (game.paused || (gesture && !(rotate && gesture.mode === 'piece'))) return
   const loose = event.target.closest('.loose-piece')
   const enter = event.key === 'Enter' || event.key === ' '
-  const rotate = game.orientation === 'shuffled' && event.key.toLowerCase() === 'r' && !event.ctrlKey && !event.metaKey
   if (loose && (enter || rotate)) {
     event.preventDefault()
     const id = Number(loose.firstElementChild.dataset.piece)
@@ -709,6 +723,30 @@ function movePinch(event) {
   setView(anchor.x + (.5 - u) * layout.view.width / zoom, anchor.y + (.5 - v) * layout.view.height / zoom)
 }
 
+function takePiece(id, grip) {
+  selectPiece(id, false)
+  selected.grip = grip
+  rotation = null
+  board.setAttribute('data-carrying', '')
+}
+
+function moveHeld(event) {
+  const { group, grip } = selected
+  const point = boardPoint(event.clientX, event.clientY)
+  group.x = point.x - grip.x
+  group.y = point.y - grip.y
+  repaint(false)
+}
+
+board.addEventListener('contextmenu', event => {
+  if (game.paused || gesture?.mode === 'pinch' || gesture?.mode === 'pan') return
+  const node = event.target.closest('[data-piece]')
+  if (!selected?.grip && !node) return
+  event.preventDefault()
+  if (!selected?.grip) selectPiece(Number(node.dataset.piece), false)
+  rotatePiece()
+})
+
 board.addEventListener('pointerdown', event => {
   if (event.button !== 0 || game.paused) return
   stopWheel()
@@ -718,13 +756,14 @@ board.addEventListener('pointerdown', event => {
   }
   if (!event.isPrimary) return
   const node = event.target.closest('[data-piece]')
-  const id = node ? Number(node.dataset.piece) : null
+  const carrying = Boolean(selected?.grip)
+  const id = carrying ? selected.id : node ? Number(node.dataset.piece) : null
   const point = boardPoint(event.clientX, event.clientY)
   const group = byId.get(id)
   gesture = {
     id, pointer: event.pointerId, x: event.clientX, y: event.clientY, center: viewCenter(),
     offset: group && { x: point.x - group.x, y: point.y - group.y },
-    scale: camera.width / boardRect.width, mode: null, touch: event.pointerType === 'touch',
+    scale: camera.width / boardRect.width, mode: carrying ? 'piece' : null, touch: event.pointerType === 'touch',
     current: { x: event.clientX, y: event.clientY },
   }
   board.setPointerCapture(event.pointerId)
@@ -740,17 +779,13 @@ function updateGesture(event) {
   if (!gesture.mode && Math.hypot(dx, dy) > 4) {
     if (gesture.id !== null) {
       gesture.mode = 'piece'
-      selectPiece(gesture.id, false)
-      rotation = null
+      takePiece(gesture.id, gesture.offset)
     } else if (zoom > 1) gesture.mode = 'pan'
     if (gesture.mode) board.setAttribute('data-dragging', gesture.mode)
   }
-  const { mode, offset, center, scale } = gesture
+  const { mode, center, scale } = gesture
   if (mode === 'piece') {
-    const point = boardPoint(event.clientX, event.clientY)
-    selected.group.x = point.x - offset.x
-    selected.group.y = point.y - offset.y
-    repaint(false)
+    moveHeld(event)
   } else if (mode === 'pan') {
     setView(center.x - dx * scale, center.y - dy * scale)
   }
@@ -762,7 +797,8 @@ board.addEventListener('pointermove', event => {
     thumbnail.classList.toggle('dim', event.clientX >= left && event.clientX <= right &&
       event.clientY >= top && event.clientY <= bottom)
   }
-  updateGesture(event)
+  if (!gesture && selected?.grip && event.pointerType === 'mouse') moveHeld(event)
+  else updateGesture(event)
 })
 board.addEventListener('pointerleave', () => thumbnail.classList.remove('dim'))
 
@@ -785,17 +821,18 @@ board.addEventListener('pointerup', event => {
   if (!ownsPointer(event)) return
   if (gesture.mode === 'pinch') return cancelGesture()
   updateGesture(event)
-  const { id, mode } = gesture
+  const { id, mode, offset } = gesture
   gesture = null
   board.removeAttribute('data-dragging')
   if (mode === 'piece') finishMove()
   else if (!mode && id !== null) {
-    if (game.orientation === 'shuffled') {
+    if (event.pointerType === 'mouse') takePiece(id, offset)
+    else if (game.orientation === 'shuffled' || turnsFor(id)) {
       selectPiece(id, false)
       rotatePiece()
     } else if (selected?.group === byId.get(id)) clearSelection()
     else selectPiece(id, false)
-  } else if (!mode && selected) {
+  } else if (!mode && selected && event.pointerType !== 'mouse') {
     const point = boardPoint(event.clientX, event.clientY)
     const { id, group } = selected
     Object.assign(group, atPoint(puzzle.pieces[id], point, group.turns))
@@ -807,9 +844,13 @@ for (const type of ['pointercancel', 'lostpointercapture']) {
     if (ownsPointer(event)) cancelGesture()
   })
 }
-window.addEventListener('blur', cancelGesture)
+function cancelPointerMove() {
+  cancelGesture()
+  if (selected?.grip) clearSelection()
+}
+window.addEventListener('blur', cancelPointerMove)
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && gesture) cancelGesture()
+  if (event.key === 'Escape') cancelPointerMove()
 })
 board.addEventListener('wheel', event => {
   event.preventDefault()
@@ -822,9 +863,9 @@ board.addEventListener('wheel', event => {
   const factor = Math.exp(-delta / 420)
   // Small trackpad deltas already arrive smoothly. Ease discrete wheel steps
   // and accumulate their target, keeping the pixel under the pointer fixed.
-  if (gesture || reduceMotion() || (Math.abs(delta) < 40 && !wheelFrame)) {
+  if (selected?.grip || reduceMotion() || (Math.abs(delta) < 40 && !wheelFrame)) {
     zoomTable(factor, point)
-    if (gesture) updateGesture({ pointerId: gesture.pointer, clientX: event.clientX, clientY: event.clientY })
+    if (selected?.grip) moveHeld(event)
     return
   }
   wheelAnchor = point

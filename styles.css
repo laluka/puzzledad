@@ -141,8 +141,8 @@ progress::-moz-progress-bar { background: #607d5a; transition: width .18s ease-o
   stroke-width: 2.5;
 }
 .board[data-dragging], .board[data-dragging] .loose-piece { cursor: grabbing; }
-.board[data-dragging="piece"], .board[data-dragging="piece"] .loose-piece { cursor: none; }
-.board[data-dragging] .loose-piece:not([aria-pressed="true"]) .hit-piece { stroke: none; }
+.board[data-carrying], .board[data-carrying] .loose-piece { cursor: none; }
+.board:is([data-dragging], [data-carrying]) .loose-piece:not([aria-pressed="true"]) .hit-piece { stroke: none; }
 #thumbnail {
   position: absolute;
   box-sizing: content-box;
