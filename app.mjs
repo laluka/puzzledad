@@ -1,7 +1,7 @@
 import { currentCutVersion, generatePuzzle, levels, randomFrom, shapes, shuffle } from './geometry.mjs?v=4'
-import { layoutTable } from './layout.mjs?v=4'
+import { layoutTable } from './layout.mjs?v=5'
 import { atPoint, positionOf, matchGroups, onTable, validGroups } from './groups.mjs'
-import { createRenderer } from './renderer.mjs'
+import { createRenderer } from './renderer.mjs?v=2'
 import { starterPhotos } from './photos.mjs'
 
 const $ = id => document.getElementById(id)
@@ -86,7 +86,7 @@ const allPhotos = () => [...starterPhotos, ...uploads]
 const findPhoto = id => allPhotos().find(photo => photo.id === id)
 const newSeed = () => crypto.getRandomValues(new Uint32Array(1))[0]
 
-function newGame(photoId, settings, generated) {
+function newGame(photoId, settings, generated, preferences = {}) {
   return {
     photoId,
     ...settings,
@@ -99,11 +99,11 @@ function newGame(photoId, settings, generated) {
     elapsed: 0,
     started: false,
     paused: false,
-    guide: true,
-    thumbnail: false,
-    corner: 'top-right',
+    guide: preferences.guide ?? true,
+    thumbnail: preferences.thumbnail ?? false,
+    corner: preferences.corner ?? 'top-right',
     groups: [],
-    frame: true,
+    frame: preferences.frame ?? true,
     edges: false,
   }
 }
@@ -154,6 +154,10 @@ let selected = null
 let gesture = null
 let layout = null
 let camera = null
+let boardRect
+let wheelFrame = 0
+let wheelTarget = 1
+let wheelAnchor
 let zoom = 1
 const groups = new Set()
 const byId = new Map()
@@ -223,7 +227,9 @@ function renderTime() {
   else if (game.paused) estimate = 'Paused'
   else if (placed.size >= 3) {
     const recent = game.placements.slice(-13)
-    const pace = (recent.at(-1).at - recent[0].at) / (recent.length - 1)
+    const span = recent.at(-1).at - recent[0].at
+    // A group lands at one instant. Use the overall pace for a single batch.
+    const pace = span > 0 ? span / (recent.length - 1) : recent.at(-1).at / placed.size
     estimate = finishFormatter.format(Date.now() + pace * (puzzle.pieces.length - placed.size))
   }
   if ($('estimate').textContent !== estimate) $('estimate').textContent = estimate
@@ -292,7 +298,7 @@ function paint(now) {
   if (moving) {
     let pose = moving
     if (rotation) {
-      const t = Math.max(0, 1 - (now - rotation.start) / 155)
+      const t = Math.min(1, Math.max(0, 1 - (now - rotation.start) / 155))
       const turns = moving.turns - t ** 3
       const angle = turns * Math.PI / 2
       const p = puzzle.pieces[selected.id]
@@ -325,8 +331,6 @@ function renderBoardState() {
   $('corner-options').hidden = !game.thumbnail
   $('guide-toggle').title = 'Photo guide · ' + mode
   $('guide-toggle').classList.toggle('enabled', mode !== 'hidden')
-  thumbnail.hidden = !game.thumbnail || complete()
-  thumbnail.dataset.corner = game.corner
   $('frame-toggle').setAttribute('aria-pressed', String(game.frame))
   $('edge-toggle').setAttribute('aria-pressed', String(game.edges))
   for (const id of ['guide-toggle', 'frame-toggle', 'edge-toggle', 'shuffle']) $(id).hidden = complete()
@@ -359,23 +363,61 @@ function viewCenter() {
   return { x: camera.x + camera.width / 2, y: camera.y + camera.height / 2 }
 }
 
+function stopWheel() {
+  cancelAnimationFrame(wheelFrame)
+  wheelFrame = 0
+}
+
 function zoomTable(multiplier, point = viewCenter()) {
+  stopWheel()
   const priorZoom = zoom
   zoom = Math.max(1, Math.min(4, zoom * multiplier))
   if (zoom < 1.00001) zoom = 1
+  if (zoom > 3.99999) zoom = 4
   if (zoom === priorZoom) return
   const center = viewCenter()
   const ratio = priorZoom / zoom
   setView(point.x + (center.x - point.x) * ratio, point.y + (center.y - point.y) * ratio)
 }
 
+let thumbnailBounds = null
+function layoutThumbnail(width, height) {
+  thumbnail.hidden = !game.thumbnail || complete() || width < 100 || height < 80
+  thumbnail.dataset.corner = game.corner
+  thumbnail.classList.remove('dim')
+  thumbnailBounds = null
+  if (thumbnail.hidden) return null
+  const aspect = puzzle.width / puzzle.height
+  thumbnail.style.width = Math.min(160, width * .23, height * .21 * aspect) + 'px'
+  thumbnail.style.aspectRatio = aspect
+  const { left, top, right, bottom } = thumbnail.getBoundingClientRect()
+  thumbnailBounds = { left: left - 12, top: top - 12, right: right + 12, bottom: bottom + 12 }
+  return {
+    left: game.corner.endsWith('left') ? 0 : thumbnailBounds.left,
+    right: game.corner.endsWith('right') ? width : thumbnailBounds.right,
+    top: game.corner.startsWith('top') ? 0 : thumbnailBounds.top,
+    bottom: game.corner.startsWith('bottom') ? height : thumbnailBounds.bottom,
+  }
+}
+
 function refreshLayout(resetView = false) {
+  stopWheel()
   const center = camera && !resetView ? viewCenter() : { x: puzzle.width / 2, y: puzzle.height / 2 }
   if (resetView) zoom = 1
-  const { width, height } = board.getBoundingClientRect()
+  boardRect = board.getBoundingClientRect()
+  const width = Math.max(1, boardRect.width)
+  const height = Math.max(1, boardRect.height)
   renderer.resize(width, height)
-  layout = layoutTable(puzzle, width, height, game.order, initialTurns,
-    document.fullscreenElement === document.documentElement)
+  const corner = layoutThumbnail(width, height)
+  if (complete()) {
+    // When the trays are empty, fit the finished photo in the whole stage.
+    const scale = .94 * Math.min(width / puzzle.width, height / puzzle.height)
+    const w = width / scale, h = height / scale
+    layout = { view: { x: (puzzle.width - w) / 2, y: (puzzle.height - h) / 2, width: w, height: h } }
+  } else {
+    layout = layoutTable(puzzle, width, height, game.order, initialTurns,
+      document.fullscreenElement === document.documentElement, corner)
+  }
   setView(center.x, center.y)
   renderLoose()
 }
@@ -437,7 +479,6 @@ function renderAll() {
   $('board-target').setAttribute('width', puzzle.width)
   $('board-target').setAttribute('height', puzzle.height)
   thumbnail.src = activePhoto().source
-  thumbnail.style.aspectRatio = puzzle.width + ' / ' + puzzle.height
   renderer.load(activePhoto(), puzzle, repaint, () => toast('Could not load the puzzle photo.'))
   refreshLayout(true)
   renderBoardState()
@@ -474,10 +515,9 @@ function selectPiece(id, keyboard) {
 }
 
 function boardPoint(clientX, clientY) {
-  const rect = board.getBoundingClientRect()
   return {
-    x: camera.x + (clientX - rect.left) * camera.width / rect.width,
-    y: camera.y + (clientY - rect.top) * camera.height / rect.height,
+    x: camera.x + (clientX - boardRect.left) * camera.width / boardRect.width,
+    y: camera.y + (clientY - boardRect.top) * camera.height / boardRect.height,
   }
 }
 
@@ -536,12 +576,12 @@ function finishMove(keyboard = false, rotating = false) {
 
   clearSelection({ restore: false })
   const removed = new Set(result.ids.map(member => byId.get(member)))
+  game.groups = game.groups.filter(ids => !removed.has(byId.get(ids[0])))
   for (const old of removed) {
     groups.delete(old)
     old.node.remove()
     for (const member of old.ids) byId.delete(member)
   }
-  game.groups = game.groups.filter(ids => !result.ids.includes(ids[0]))
   if (!fits(result)) {
     Object.assign(result, onTable(result, puzzle.pieces, layout.view))
     game.groups.push(result.ids)
@@ -570,8 +610,7 @@ function finishMove(keyboard = false, rotating = false) {
   persist()
   announce(placed.size + ' of ' + puzzle.pieces.length + ' pieces in place.')
   if (complete()) {
-    zoom = 1
-    setView(puzzle.width / 2, puzzle.height / 2)
+    refreshLayout(true)
     openResults()
   } else if (keyboard) {
     const next = looseLayer.firstElementChild || $('edge-toggle')
@@ -597,8 +636,7 @@ function keepInView(point) {
 }
 
 board.addEventListener('keydown', event => {
-  if (game.paused) return
-  if (gesture) return
+  if (game.paused || gesture) return
   const loose = event.target.closest('.loose-piece')
   const enter = event.key === 'Enter' || event.key === ' '
   const rotate = game.orientation === 'shuffled' && event.key.toLowerCase() === 'r' && !event.ctrlKey && !event.metaKey
@@ -642,8 +680,43 @@ board.addEventListener('focusin', event => {
   }
 })
 
+function pinchDistance(a, b) {
+  return Math.max(1, Math.hypot(a.x - b.x, a.y - b.y))
+}
+
+function startPinch(event) {
+  const { pointer, current } = gesture
+  const second = { x: event.clientX, y: event.clientY }
+  if (gesture.mode === 'piece') clearSelection()
+  board.removeAttribute('data-dragging')
+  gesture = {
+    mode: 'pinch', pointer, secondPointer: event.pointerId, current, second,
+    anchor: boardPoint((current.x + second.x) / 2, (current.y + second.y) / 2),
+    scale: zoom / pinchDistance(current, second),
+  }
+  board.setPointerCapture(event.pointerId)
+}
+
+function movePinch(event) {
+  const { pointer, secondPointer, current, second, scale, anchor } = gesture
+  if (event.pointerId !== pointer && event.pointerId !== secondPointer) return
+  const finger = event.pointerId === pointer ? current : second
+  finger.x = event.clientX
+  finger.y = event.clientY
+  zoom = Math.max(1, Math.min(4, scale * pinchDistance(current, second)))
+  const u = ((current.x + second.x) / 2 - boardRect.left) / boardRect.width
+  const v = ((current.y + second.y) / 2 - boardRect.top) / boardRect.height
+  setView(anchor.x + (.5 - u) * layout.view.width / zoom, anchor.y + (.5 - v) * layout.view.height / zoom)
+}
+
 board.addEventListener('pointerdown', event => {
-  if (event.button !== 0 || !event.isPrimary || game.paused || gesture) return
+  if (event.button !== 0 || game.paused) return
+  stopWheel()
+  if (gesture) {
+    if (gesture.touch && event.pointerType === 'touch') startPinch(event)
+    return
+  }
+  if (!event.isPrimary) return
   const node = event.target.closest('[data-piece]')
   const id = node ? Number(node.dataset.piece) : null
   const point = boardPoint(event.clientX, event.clientY)
@@ -651,13 +724,17 @@ board.addEventListener('pointerdown', event => {
   gesture = {
     id, pointer: event.pointerId, x: event.clientX, y: event.clientY, center: viewCenter(),
     offset: group && { x: point.x - group.x, y: point.y - group.y },
-    scale: camera.width / board.getBoundingClientRect().width, mode: null,
+    scale: camera.width / boardRect.width, mode: null, touch: event.pointerType === 'touch',
+    current: { x: event.clientX, y: event.clientY },
   }
   board.setPointerCapture(event.pointerId)
 })
 
 function updateGesture(event) {
+  if (gesture?.mode === 'pinch') return movePinch(event)
   if (!gesture || gesture.pointer !== event.pointerId) return
+  gesture.current.x = event.clientX
+  gesture.current.y = event.clientY
   const dx = event.clientX - gesture.x
   const dy = event.clientY - gesture.y
   if (!gesture.mode && Math.hypot(dx, dy) > 4) {
@@ -666,7 +743,7 @@ function updateGesture(event) {
       selectPiece(gesture.id, false)
       rotation = null
     } else if (zoom > 1) gesture.mode = 'pan'
-    if (gesture.mode) board.setAttribute('data-dragging', '')
+    if (gesture.mode) board.setAttribute('data-dragging', gesture.mode)
   }
   const { mode, offset, center, scale } = gesture
   if (mode === 'piece') {
@@ -680,10 +757,10 @@ function updateGesture(event) {
 }
 
 board.addEventListener('pointermove', event => {
-  if (!thumbnail.hidden) {
-    const { left, top, right, bottom } = thumbnail.getBoundingClientRect()
-    thumbnail.classList.toggle('dim', event.clientX >= left - 12 && event.clientX <= right + 12 &&
-      event.clientY >= top - 12 && event.clientY <= bottom + 12)
+  if (thumbnailBounds) {
+    const { left, top, right, bottom } = thumbnailBounds
+    thumbnail.classList.toggle('dim', event.clientX >= left && event.clientX <= right &&
+      event.clientY >= top && event.clientY <= bottom)
   }
   updateGesture(event)
 })
@@ -691,15 +768,22 @@ board.addEventListener('pointerleave', () => thumbnail.classList.remove('dim'))
 
 function cancelGesture() {
   if (!gesture) return
-  const { mode, pointer } = gesture
+  const { mode, pointer, secondPointer } = gesture
   gesture = null
   board.removeAttribute('data-dragging')
-  if (board.hasPointerCapture(pointer)) board.releasePointerCapture(pointer)
+  for (const id of [pointer, secondPointer]) {
+    if (id !== undefined && board.hasPointerCapture(id)) board.releasePointerCapture(id)
+  }
   if (mode === 'piece') clearSelection()
 }
 
+function ownsPointer(event) {
+  return gesture && (event.pointerId === gesture.pointer || event.pointerId === gesture.secondPointer)
+}
+
 board.addEventListener('pointerup', event => {
-  if (!gesture || gesture.pointer !== event.pointerId) return
+  if (!ownsPointer(event)) return
+  if (gesture.mode === 'pinch') return cancelGesture()
   updateGesture(event)
   const { id, mode } = gesture
   gesture = null
@@ -720,7 +804,7 @@ board.addEventListener('pointerup', event => {
 })
 for (const type of ['pointercancel', 'lostpointercapture']) {
   board.addEventListener(type, event => {
-    if (gesture?.pointer === event.pointerId) cancelGesture()
+    if (ownsPointer(event)) cancelGesture()
   })
 }
 window.addEventListener('blur', cancelGesture)
@@ -729,12 +813,32 @@ document.addEventListener('keydown', event => {
 })
 board.addEventListener('wheel', event => {
   event.preventDefault()
-  if (gesture?.mode === 'pan' || game.paused) return
+  if (game.paused || (gesture && gesture.mode !== 'piece')) return
   const scale = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 24 :
     event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? board.clientHeight : 1
   const delta = Math.max(-180, Math.min(180, event.deltaY * scale))
-  zoomTable(Math.exp(-delta / 420), boardPoint(event.clientX, event.clientY))
-  if (gesture?.mode === 'piece') updateGesture({ pointerId: gesture.pointer, clientX: event.clientX, clientY: event.clientY })
+  if (!delta) return
+  const point = boardPoint(event.clientX, event.clientY)
+  const factor = Math.exp(-delta / 420)
+  // Small trackpad deltas already arrive smoothly. Ease discrete wheel steps
+  // and accumulate their target, keeping the pixel under the pointer fixed.
+  if (gesture || reduceMotion() || (Math.abs(delta) < 40 && !wheelFrame)) {
+    zoomTable(factor, point)
+    if (gesture) updateGesture({ pointerId: gesture.pointer, clientX: event.clientX, clientY: event.clientY })
+    return
+  }
+  wheelAnchor = point
+  wheelTarget = Math.min(4, Math.max(1, (wheelFrame ? wheelTarget : zoom) * factor))
+  if (wheelFrame || wheelTarget === zoom) return
+  let previous = performance.now()
+  function step(now) {
+    const remaining = (wheelTarget - zoom) * Math.exp(-Math.max(1, now - previous) / 25)
+    previous = now
+    const next = Math.abs(remaining) < .003 ? wheelTarget : wheelTarget - remaining
+    zoomTable(next / zoom, wheelAnchor)
+    if (next !== wheelTarget) wheelFrame = requestAnimationFrame(step)
+  }
+  wheelFrame = requestAnimationFrame(step)
 }, { passive: false })
 
 $('zoom-in').addEventListener('click', () => zoomTable(1.36))
@@ -789,7 +893,11 @@ guideOptions.addEventListener('change', event => {
     game.guide = value === 'background'
     game.thumbnail = value === 'thumbnail'
   }
-  thumbnail.classList.remove('dim')
+  if (game.thumbnail || thumbnailBounds) {
+    cancelGesture()
+    clearSelection()
+    refreshLayout()
+  }
   renderBoardState()
   positionOptions()
   persist()
@@ -802,6 +910,7 @@ $('frame-toggle').addEventListener('click', () => {
 })
 
 $('edge-toggle').addEventListener('click', () => {
+  cancelGesture()
   clearSelection()
   game.edges = !game.edges
   renderLoose()
@@ -810,6 +919,7 @@ $('edge-toggle').addEventListener('click', () => {
 })
 
 $('shuffle').addEventListener('click', () => {
+  cancelGesture()
   clearSelection()
   game.order = shuffle(game.order)
   const joined = new Set(game.groups.flat())
@@ -827,6 +937,7 @@ $('shuffle').addEventListener('click', () => {
 })
 
 function togglePause() {
+  stopWheel()
   cancelGesture()
   if (complete()) return
   clearSelection()
@@ -918,7 +1029,7 @@ $('setup-form').addEventListener('submit', event => {
     seed: newSeed(),
   }
   puzzle = generatePuzzle(photo, settings)
-  game = newGame(photo.id, settings, puzzle)
+  game = newGame(photo.id, settings, puzzle, game)
   placed = new Set()
   setup.close()
   renderAll()
@@ -1100,6 +1211,8 @@ window.addEventListener('pageshow', syncClock)
 setInterval(renderTime, 350)
 setInterval(() => { if (startedAt !== null) persist() }, 4000)
 const resizeObserver = new ResizeObserver(() => {
+  const rect = board.getBoundingClientRect()
+  if (rect.width === boardRect.width && rect.height === boardRect.height) return
   cancelGesture()
   if (guideOptions.matches(':popover-open')) positionOptions()
   clearSelection()

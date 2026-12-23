@@ -61,9 +61,12 @@ export function createRenderer(table, moving) {
 
   function resize(width, height) {
     const ratio = Math.min(window.devicePixelRatio || 1, 2)
+    const w = Math.round(width * ratio)
+    const h = Math.round(height * ratio)
+    if (w === table.width && h === table.height) return
     for (const canvas of [table, moving]) {
-      canvas.width = Math.round(width * ratio)
-      canvas.height = Math.round(height * ratio)
+      canvas.width = w
+      canvas.height = h
     }
   }
 

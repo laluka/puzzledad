@@ -141,11 +141,11 @@ progress::-moz-progress-bar { background: #607d5a; transition: width .18s ease-o
   stroke-width: 2.5;
 }
 .board[data-dragging], .board[data-dragging] .loose-piece { cursor: grabbing; }
+.board[data-dragging="piece"], .board[data-dragging="piece"] .loose-piece { cursor: none; }
 .board[data-dragging] .loose-piece:not([aria-pressed="true"]) .hit-piece { stroke: none; }
 #thumbnail {
   position: absolute;
-  width: min(10rem, 23vw, 26vh);
-  max-height: 22%;
+  box-sizing: content-box;
   object-fit: cover;
   border: 2px solid var(--card);
   border-radius: .4rem;
@@ -336,6 +336,15 @@ fieldset legend { padding: 0 0 .35rem; }
 }
 @media (pointer: coarse) {
   .toolbar .icon-button { min-height: 2.6rem; width: clamp(2rem, 9vw, 2.6rem); }
+}
+@media (max-width: 40rem) and (orientation: portrait) {
+  .controls { flex-direction: column; gap: .1rem; padding-top: .12rem; }
+  .toolbar, .puzzlebar { width: 100%; justify-content: space-evenly; }
+  .toolbar { flex: 0 0 auto; gap: .1rem; }
+  .tool-group { gap: .05rem; }
+  .toolbar .icon-button, .toolbar .new-button { width: min(9.4vw, 2.8rem); padding-inline: .1rem; }
+  .new-button span { display: none; }
+  .indicator { flex: 1; }
 }
 @media (max-width: 22rem) {
   .toolbar .icon-button, .toolbar .new-button { width: clamp(1.7rem, 9.5vw, 2rem); padding-inline: .2rem; }

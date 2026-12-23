@@ -9,7 +9,7 @@ function orientedBounds(piece, turns = 0) {
   return { left, right, top, bottom }
 }
 
-function pack(puzzle, view, order, turns) {
+function pack(puzzle, view, order, turns, reserved) {
   const gap = Math.sqrt(puzzle.width * puzzle.height / order.length) * .11
   const margin = gap * 1.7
   const gutter = gap * 1.6
@@ -23,57 +23,75 @@ function pack(puzzle, view, order, turns) {
     { x: left, y: -gutter, width: -gutter - left, height: puzzle.height + gutter * 2 },
     { x: puzzle.width + gutter, y: -gutter, width: right - puzzle.width - gutter, height: puzzle.height + gutter * 2 },
   ].filter(rectangle => rectangle.width > 0 && rectangle.height > 0)
-  const zones = strips.map(rectangle => ({
-    rectangle, area: rectangle.width * rectangle.height, used: 0, entries: [],
-  }))
+  // Cut the thumbnail corner out of the tray, including on short screens
+  // where it can cross from the top or bottom strip into a side strip.
+  const zones = []
+  function addZone(x, y, width, height) {
+    if (width > 0 && height > 0) zones.push({ x, y, width, height, used: 0, rows: [] })
+  }
+  for (const { x, y, width, height } of strips) {
+    if (!reserved || x >= reserved.right || x + width <= reserved.left ||
+        y >= reserved.bottom || y + height <= reserved.top) {
+      addZone(x, y, width, height)
+      continue
+    }
+    const start = Math.max(x, reserved.left)
+    const end = Math.min(x + width, reserved.right)
+    addZone(x, y, start - x, height)
+    addZone(end, y, x + width - end, height)
+    addZone(start, y, end - start, reserved.top - y)
+    addZone(start, reserved.bottom, end - start, y + height - reserved.bottom)
+  }
   const entries = order.map(id => {
     const piece = puzzle.pieces[id]
     const { left, right, top, bottom } = orientedBounds(piece, turns[id])
     return { id, left, top, width: right - left + gap, height: bottom - top + gap }
   })
-  // Pack the larger pieces first. The shuffled order breaks ties between similar pieces.
-  entries.sort((a, b) => Math.round(Math.max(b.width, b.height) / gap) -
-    Math.round(Math.max(a.width, a.height) / gap))
+  // Fit variable-width shelves instead of sizing every slot to the largest
+  // piece. Keep the shuffled order within each band of similar heights.
+  entries.sort((a, b) => Math.ceil(b.height / gap) - Math.ceil(a.height / gap))
   for (const entry of entries) {
-    const area = entry.width * entry.height
-    const available = zones.filter(zone => zone.rectangle.width >= entry.width &&
-      zone.rectangle.height >= entry.height && zone.used + area <= zone.area * .95)
-    if (!available.length) return null
-    available.sort((a, b) => a.used / a.area - b.used / b.area)
-    available[0].entries.push(entry)
-    available[0].used += area
+    let best, row
+    for (const zone of zones) {
+      if (zone.width < entry.width) continue
+      const space = zone.rows.find(r => entry.height <= r.height && r.used + entry.width <= zone.width)
+      if (space) {
+        row = space
+        break
+      }
+      if (zone.used + entry.height <= zone.height && (!best || zone.used / zone.height < best.used / best.height)) best = zone
+    }
+    if (!row) {
+      if (!best) return null
+      row = { height: entry.height, used: 0, entries: [] }
+      best.rows.push(row)
+      best.used += row.height
+    }
+    row.entries.push(entry)
+    row.used += entry.width
   }
   const positions = new Map()
   for (const zone of zones) {
-    const { rectangle, entries } = zone
-    if (!entries.length) continue
-    let grid = null
-    const maxWidth = Math.max(...entries.map(entry => entry.width))
-    const maxHeight = Math.max(...entries.map(entry => entry.height))
-    for (let columns = 1; columns <= entries.length; columns++) {
-      const rows = Math.ceil(entries.length / columns)
-      const crowding = Math.max(maxWidth * columns / rectangle.width,
-        maxHeight * rows / rectangle.height)
-      const score = crowding + (columns * rows - entries.length) / entries.length * .08
-      if (!grid || score < grid.score) grid = { columns, rows, crowding, score }
+    if (!zone.rows.length) continue
+    const dy = (zone.height - zone.used) / zone.rows.length
+    let y = zone.y + dy / 2
+    for (const row of zone.rows) {
+      const dx = (zone.width - row.used) / row.entries.length
+      let x = zone.x + dx / 2
+      for (const entry of row.entries) {
+        positions.set(entry.id, {
+          x: x + gap / 2 - entry.left,
+          y: y + (row.height - entry.height + gap) / 2 - entry.top,
+        })
+        x += entry.width + dx
+      }
+      y += row.height + dy
     }
-    if (grid.crowding > 1) return null
-    entries.forEach((entry, index) => {
-      const row = Math.floor(index / grid.columns)
-      const rowCount = Math.min(grid.columns, entries.length - row * grid.columns)
-      const column = index % grid.columns
-      const centerX = rectangle.x + (column + .5) * rectangle.width / rowCount
-      const centerY = rectangle.y + (row + .5) * rectangle.height / grid.rows
-      positions.set(entry.id, {
-        x: centerX - entry.width / 2 + gap / 2 - entry.left,
-        y: centerY - entry.height / 2 + gap / 2 - entry.top,
-      })
-    })
   }
   return positions
 }
 
-export function layoutTable(puzzle, width, height, order, turns = [], fullscreen = false) {
+export function layoutTable(puzzle, width, height, order, turns = [], fullscreen = false, corner = null) {
   width = Math.max(1, width)
   height = Math.max(1, height)
   const aspect = width / height
@@ -90,7 +108,13 @@ export function layoutTable(puzzle, width, height, order, turns = [], fullscreen
       width: worldWidth,
       height: worldHeight,
     }
-    const positions = pack(puzzle, view, order, turns)
+    const reserved = corner && {
+      left: view.x + corner.left / scale,
+      right: view.x + corner.right / scale,
+      top: view.y + corner.top / scale,
+      bottom: view.y + corner.bottom / scale,
+    }
+    const positions = pack(puzzle, view, order, turns, reserved)
     return positions ? { view, positions } : null
   }
   let high = Math.max(.000001, fitWidth / puzzle.width)
