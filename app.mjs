@@ -1,7 +1,7 @@
 import { currentCutVersion, generatePuzzle, levels, randomFrom, shapes, shuffle } from './geometry.mjs?v=4'
 import { layoutTable } from './layout.mjs?v=5'
 import { atPoint, positionOf, matchGroups, onTable, validGroups } from './groups.mjs'
-import { createRenderer } from './renderer.mjs?v=2'
+import { createRenderer } from './renderer.mjs?v=3'
 import { starterPhotos, imageBank } from './photos.mjs?v=2'
 
 const $ = id => document.getElementById(id)
@@ -16,6 +16,8 @@ const results = $('results-dialog')
 const preview = $('reference-dialog')
 const photoSelect = $('setup-photo-select')
 const photoList = $('photo-list')
+const setupPreview = $('setup-preview')
+const startButton = $('start-puzzle')
 const shelfButton = $('photo-shelf')
 const bankButton = $('image-bank')
 const countSelect = $('piece-count')
@@ -481,13 +483,13 @@ function renderLoose() {
   repaint()
 }
 
-function renderAll() {
+function renderAll(image = thumbnail) {
   makeInitialTurns()
   game.groups = validGroups(game.groups, puzzle.pieces, placed)
   $('board-target').setAttribute('width', puzzle.width)
   $('board-target').setAttribute('height', puzzle.height)
   thumbnail.src = activePhoto().source
-  renderer.load(activePhoto(), puzzle, repaint, () => toast('Could not load the puzzle photo.'))
+  renderer.load(image, puzzle, repaint, () => toast('Could not load the puzzle photo.'))
   refreshLayout(true)
   renderBoardState()
 }
@@ -1039,15 +1041,37 @@ for (const button of [shelfButton, bankButton]) {
   })
 }
 
+async function loadSetupPreview(photo) {
+  // Show the matching thumbnail until the full photo is ready. Only the
+  // current request can enable Start or report a failure after a quick switch.
+  const image = photoImage(photo, 'setup-img')
+  image.hidden = true
+  setupPreview.replaceChildren(image, icon('expand'))
+  if (photo.thumbnail) setupPreview.prepend(photoThumbnail(photo))
+  setupPreview.disabled = startButton.disabled = true
+  startButton.textContent = 'Loading photo…'
+  startButton.hidden = false
+  $('photo-error').hidden = $('retry-photo').hidden = true
+  try {
+    await image.decode()
+  } catch {
+    if (!image.isConnected) return
+    startButton.hidden = true
+    $('photo-error').hidden = $('retry-photo').hidden = false
+    return
+  }
+  if (!image.isConnected) return
+  image.hidden = false
+  setupPreview.disabled = startButton.disabled = false
+  startButton.textContent = 'Start puzzle'
+}
+
 function refreshSetupPhoto() {
   const photo = findPhoto(photoSelect.value)
   const bank = imageBank.includes(photo)
   const collection = bank ? bankButton : shelfButton
   collection.value = photo.id
-  // Reusing an <img> can show the previous choice while its replacement loads.
-  // Keep the new thumbnail visible under the full image until it is ready.
-  const images = photo.thumbnail ? [photoThumbnail(photo)] : []
-  $('setup-preview').replaceChildren(...images, photoImage(photo, 'setup-img'), icon('expand'))
+  loadSetupPreview(photo)
   $('photo-credit').hidden = !bank
   if (bank) {
     $('photo-source').href = photo.creditUrl
@@ -1086,10 +1110,12 @@ countSelect.replaceChildren(...levels.map(count => new Option(count, count)))
 
 $('shape-options').addEventListener('change', updatePieceCounts)
 photoSelect.addEventListener('change', refreshSetupPhoto)
+$('retry-photo').addEventListener('click', () => loadSetupPreview(findPhoto(photoSelect.value)))
 $('new-game').addEventListener('click', () => openSetup())
 
 $('setup-form').addEventListener('submit', event => {
   event.preventDefault()
+  if (startButton.disabled) return
   stopClock()
   const photo = findPhoto(photoSelect.value)
   const settings = {
@@ -1104,7 +1130,7 @@ $('setup-form').addEventListener('submit', event => {
   game = newGame(photo.id, settings, puzzle, game)
   placed = new Set()
   setup.close()
-  renderAll()
+  renderAll($('setup-img'))
   persist()
   $('new-game').focus({ preventScroll: true })
   announce(photo.name + ' puzzle started with ' + puzzle.pieces.length + ' pieces.')
@@ -1119,7 +1145,7 @@ function openReference(photo) {
 }
 
 $('preview-photo').addEventListener('click', () => openReference(activePhoto()))
-$('setup-preview').addEventListener('click', () => openReference(findPhoto(photoSelect.value)))
+setupPreview.addEventListener('click', () => openReference(findPhoto(photoSelect.value)))
 for (const dialog of [setup, preview, results]) {
   dialog.querySelector('[data-close]').addEventListener('click', () => dialog.close())
   dialog.addEventListener('close', syncClock)

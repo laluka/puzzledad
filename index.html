@@ -7,8 +7,8 @@
   <meta name="description" content="A quiet jigsaw table for your favorite photos.">
   <title>Puzzle Dad</title>
   <link rel="icon" type="image/svg+xml" href="./assets/puzzle.svg">
-  <link rel="stylesheet" href="./styles.css?v=12">
-  <script type="module" src="./app.mjs?v=11"></script>
+  <link rel="stylesheet" href="./styles.css?v=13">
+  <script type="module" src="./app.mjs?v=12"></script>
 </head>
 <body>
   <svg class="definitions" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -153,9 +153,11 @@
         <label for="orientation">Starting orientation<select id="orientation"><option value="fixed">Upright</option><option value="shuffled">Shuffled (quarter turns)</option></select></label>
       </div>
       <p id="replace-note" class="form-note" hidden>Starting over will replace your saved puzzle.</p>
+      <p id="photo-error" class="form-note danger" role="alert" hidden>Couldn’t load the full image. Retry or choose another photo.</p>
       <div class="dialog-actions">
         <button type="button" id="remove-photo" class="button quiet danger" hidden>Remove photo</button>
-        <button type="submit" class="button primary">Start puzzle</button>
+        <button type="button" id="retry-photo" class="button primary" hidden>Retry photo</button>
+        <button type="submit" id="start-puzzle" class="button primary" aria-live="polite">Start puzzle</button>
       </div>
     </form>
   </dialog>

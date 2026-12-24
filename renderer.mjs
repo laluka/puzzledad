@@ -46,17 +46,19 @@ export function createRenderer(table, moving) {
   const base = table.getContext('2d')
   const active = moving.getContext('2d')
   let cache, source
-  function load(photo, puzzle, ready, failed) {
+  // Use the already decoded selection, or the guide image on a page reload.
+  async function load(image, puzzle, ready, failed) {
     cache = null
-    const image = new Image()
     source = image
-    image.onload = () => {
-      if (source !== image) return
-      cache = bake(image, puzzle)
-      ready()
+    try {
+      await image.decode()
+    } catch {
+      if (source === image) failed()
+      return
     }
-    image.onerror = () => { if (source === image) failed() }
-    image.src = photo.source
+    if (source !== image) return
+    cache = bake(image, puzzle)
+    ready()
   }
 
   function resize(width, height) {

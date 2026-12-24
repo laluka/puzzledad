@@ -22,7 +22,9 @@ A full-screen jigsaw with 29 built-in images and a 150-piece default. [Play the 
 
 ## Image bank
 
-Open **New puzzle → HD image bank** to choose from 12 photographs and four works of art. Click the preview to see it enlarged before starting. **Photo shelf** holds the 13 original photos and your local uploads.
+Open **New puzzle → HD image bank** to choose from 12 photographs and four works of art. Click the preview to enlarge it. If the full image fails to load, choose **Retry photo** or pick another image. Your current puzzle stays saved until you start a new one. **Photo shelf** holds the 13 original photos and your local uploads.
+
+![HD image bank showing all 16 thumbnails and a preview of Neuschwanstein Castle](assets/screenshots/image-bank.webp)
 
 The 16 images in the HD bank are [CC0](https://creativecommons.org/publicdomain/zero/1.0/) selections from [Wikimedia Commons](https://commons.wikimedia.org/wiki/Category:Featured_photographs_in_the_public_domain) and [The Met Open Access](https://www.metmuseum.org/hubs/open-access). Each is cropped to 1920 × 1080 and bundled as WebP with a separate 320 × 180 thumbnail. The creator link in the picker opens the original source record. [The image catalog](photos.mjs) also lists each credit and source ID. The CC0 designation applies only to the HD bank.
 

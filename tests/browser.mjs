@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
 import { chromium, firefox } from 'playwright'
 import { generatePuzzle } from '../geometry.mjs'
 import { imageBank, starterPhotos } from '../photos.mjs'
@@ -363,6 +364,54 @@ async function photoPicker(browser) {
   await page.close()
 }
 
+async function photoRecovery(browser) {
+  const { page, read, ready, errors } = await setup(browser)
+  await page.click('#new-game')
+  await page.click('#image-bank')
+  let release
+  const slow = new Promise(resolve => { release = resolve })
+  await page.route('**/photos/red-panda.webp', async route => {
+    await slow
+    await route.abort()
+  }, { times: 1 })
+  const pending = page.waitForRequest('**/photos/red-panda.webp')
+  await page.click('[data-photo="red-panda"]')
+  await pending
+  assert.equal(await page.isDisabled('#start-puzzle'), true)
+  assert.equal(await page.isHidden('#setup-img'), true)
+  assert.equal(await page.getAttribute('#setup-preview img:not(#setup-img)', 'src'), './assets/photos/thumbs/red-panda.webp')
+  const failed = page.waitForEvent('requestfailed', {
+    predicate: request => request.url().endsWith('/photos/red-panda.webp'),
+  })
+  await page.click('[data-photo="lotus"]')
+  await page.waitForSelector('#start-puzzle:enabled')
+  release()
+  await failed
+  assert.equal(await page.isVisible('#photo-error'), false)
+
+  await page.route('**/photos/rio.webp', route => route.abort(), { times: 1 })
+  await page.click('[data-photo="rio"]')
+  await page.waitForSelector('#photo-error')
+  await page.locator('#setup-form').evaluate(form => form.requestSubmit())
+  assert.equal((await read()).photoId, 'garden')
+  await page.click('#retry-photo')
+  await page.click('#start-puzzle')
+  await ready()
+  assert.equal((await read()).photoId, 'rio')
+
+  await page.click('#new-game')
+  await page.setInputFiles('#file-input', fileURLToPath(new URL('../assets/photos/thumbs/lotus.webp', import.meta.url)))
+  await page.waitForSelector('#remove-photo')
+  assert.equal(await page.getAttribute('#photo-shelf', 'aria-pressed'), 'true')
+  assert.equal(await page.isVisible('#photo-credit'), false)
+  await page.click('#remove-photo')
+  assert.equal(await page.inputValue('#setup-photo-select'), 'rio')
+  await page.click('#photo-shelf')
+  assert.equal(await page.locator('.photo-tile').count(), starterPhotos.length)
+  assert.deepEqual(errors, [])
+  await page.close()
+}
+
 async function mobile(browser) {
   const { page, coords, read, settle, errors } = await setup(browser, {}, {
     viewport: { width: 390, height: 844 }, hasTouch: true,
@@ -428,6 +477,7 @@ for (const type of [firefox, chromium]) {
     await rotateAndFinish(browser)
     await overlap(browser)
     await photoPicker(browser)
+    await photoRecovery(browser)
     await mobile(browser)
     console.log(type.name(), browser.version(), 'passed', url)
   } finally {
