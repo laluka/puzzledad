@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { chromium, firefox } from 'playwright'
 import { generatePuzzle } from '../geometry.mjs'
+import { imageBank, starterPhotos } from '../photos.mjs'
 
 const url = process.argv[2] || 'http://127.0.0.1:8000/'
 const key = 'puzzledad/game/1'
@@ -11,6 +12,19 @@ const fixture = {
 }
 const { pieces } = generatePuzzle({ width: 4, height: 3 }, fixture)
 const near = (a, b, tolerance = 3) => assert.ok(Math.abs(a - b) < tolerance, a + ' differs from ' + b)
+
+async function checkCursor(page, point) {
+  const cursor = await page.evaluate(([x, y]) => getComputedStyle(document.elementFromPoint(x, y)).cursor, point)
+  assert.equal(cursor, 'crosshair')
+}
+
+async function checkHighlight(page, id) {
+  const style = await page.locator('[data-piece="' + id + '"]').evaluate(node => {
+    const { stroke, strokeWidth, vectorEffect } = getComputedStyle(node)
+    return { stroke, strokeWidth, vectorEffect }
+  })
+  assert.deepEqual(style, { stroke: 'rgb(255, 224, 123)', strokeWidth: '1.25px', vectorEffect: 'non-scaling-stroke' })
+}
 
 async function setup(browser, saved = {}, options = {}) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, ...options })
@@ -94,8 +108,10 @@ async function run(browser) {
   const after = await coords(15)
   near(after[0], before[0], 1)
   near(after[1], before[1], 1)
+  await checkCursor(page, before)
   await page.mouse.down()
   await page.mouse.move(before[0] + 52, before[1] + 23, { steps: 3 })
+  await checkCursor(page, [before[0] + 52, before[1] + 23])
   await page.mouse.up()
   await settle()
   near((await coords(15))[0], before[0] + 52)
@@ -122,6 +138,8 @@ async function run(browser) {
   const held = await coords(2, 0, 0, true)
   near(held[0], grip[0])
   near(held[1], grip[1])
+  await checkCursor(page, grip)
+  await checkHighlight(page, 2)
   await page.keyboard.press('r')
   await page.waitForSelector('.loose-piece[aria-label*="rotated 90 degrees"]')
   await page.keyboard.press('Escape')
@@ -131,6 +149,9 @@ async function run(browser) {
   assert.equal(await page.locator('#board[data-dragging]').count(), 0)
   await page.click('#zoom-fit')
   await page.locator('.loose-piece:has([data-piece="2"])').focus()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Shift+Tab')
+  await checkHighlight(page, 2)
   await page.keyboard.press('Enter')
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')
@@ -173,21 +194,25 @@ async function run(browser) {
 
 async function clickCarry(browser) {
   const { page, read, coords, settle, errors } = await setup(browser)
-  const cursor = pt => page.evaluate(([x, y]) => getComputedStyle(document.elementFromPoint(x, y)).cursor, pt)
   const origin = await coords(0, 0, 0, true)
   const overPiece = await coords(3, 0, 0, true)
+  await page.mouse.move(...origin)
+  await checkCursor(page, origin)
+  await checkHighlight(page, 0)
   await page.mouse.click(...origin)
-  assert.equal(await cursor(origin), 'none')
+  await checkCursor(page, origin)
   await page.mouse.move(...overPiece, { steps: 4 })
   await settle()
   const held = await coords(0, 0, 0, true)
   near(held[0], overPiece[0])
   near(held[1], overPiece[1])
-  assert.equal(await cursor(overPiece), 'none')
+  await checkCursor(page, overPiece)
+  await checkHighlight(page, 0)
   await page.mouse.click(...overPiece, { button: 'right' })
   await page.keyboard.press('Escape')
   await settle()
-  assert.notEqual(await cursor(overPiece), 'none')
+  await checkCursor(page, overPiece)
+  assert.equal(await page.locator('#board[data-carrying]').count(), 0)
   assert.deepEqual((await read()).positions, {})
   assert.deepEqual((await read()).turns, {})
   const restored = await coords(0, 0, 0, true)
@@ -201,11 +226,12 @@ async function clickCarry(browser) {
   await page.mouse.wheel(0, -100)
   await page.waitForSelector('#board[data-zoomed]')
   await settle()
-  assert.equal(await cursor([730, 420]), 'none')
+  await checkCursor(page, [730, 420])
   await page.mouse.click(730, 420)
   await settle()
   assert.equal((await read()).turns[0], 1)
-  assert.notEqual(await cursor([730, 420]), 'none')
+  await checkCursor(page, [730, 420])
+  assert.equal(await page.locator('#board[data-carrying]').count(), 0)
   await page.mouse.move(810, 410)
   await settle()
   const stopped = await coords(0, 0, 0, true)
@@ -284,6 +310,54 @@ async function overlap(browser) {
   await page.close()
 }
 
+async function photoPicker(browser) {
+  const { page, read, ready, errors } = await setup(browser)
+  await page.click('#new-game')
+  const selected = () => page.getAttribute('.photo-tile[aria-current="true"]', 'data-photo')
+  assert.equal(await selected(), 'garden')
+  assert.equal(await page.locator('.photo-tile').count(), starterPhotos.length)
+  assert.equal(await page.isVisible('#photo-credit'), false)
+  await page.click('#image-bank')
+  assert.equal(await page.locator('.photo-tile').count(), imageBank.length)
+  assert.equal(await page.isVisible('#photo-credit'), true)
+  for (const photo of imageBank) {
+    const tile = page.locator('[data-photo="' + photo.id + '"]')
+    await tile.click()
+    assert.equal(await selected(), photo.id)
+    assert.equal(await page.inputValue('#setup-photo-select'), photo.id)
+    assert.equal(await page.getAttribute('#photo-source', 'href'), photo.creditUrl)
+    assert.equal(await page.getAttribute('#setup-img', 'alt'), photo.alt)
+    assert.equal(await tile.locator('img').getAttribute('src'), photo.thumbnail)
+    await tile.locator('img').evaluate(img => img.decode())
+    assert.deepEqual(await page.locator('#setup-img').evaluate(async img => {
+      await img.decode()
+      return [img.getAttribute('src'), img.naturalWidth, img.naturalHeight]
+    }), [photo.source, 1920, 1080])
+  }
+  const photo = imageBank.at(-1)
+  await page.click('#setup-preview')
+  assert.equal(await page.textContent('#preview-title'), photo.name)
+  assert.equal(await page.getAttribute('#preview-img', 'src'), photo.source)
+  await page.keyboard.press('Escape')
+  assert.equal(await page.isVisible('#setup-dialog'), true)
+  assert.equal((await read()).photoId, 'garden')
+  await page.click('#photo-shelf')
+  assert.equal(await selected(), 'garden')
+  await page.click('#image-bank')
+  assert.equal(await selected(), photo.id)
+  await page.click('#setup-form [type="submit"]')
+  await ready()
+  assert.equal((await read()).photoId, photo.id)
+  await page.reload()
+  await ready()
+  assert.equal(await page.getAttribute('#thumbnail', 'src'), photo.source)
+  await page.click('#new-game')
+  assert.equal(await selected(), photo.id)
+  assert.equal(await page.isVisible('#remove-photo'), false)
+  assert.deepEqual(errors, [])
+  await page.close()
+}
+
 async function mobile(browser) {
   const { page, coords, read, settle, errors } = await setup(browser, {}, {
     viewport: { width: 390, height: 844 }, hasTouch: true,
@@ -309,6 +383,12 @@ async function mobile(browser) {
     await page.tap('#zoom-fit')
   }
   await page.tap('#new-game')
+  await page.tap('#image-bank')
+  await page.tap('[data-photo="red-panda"]')
+  await page.tap('#setup-preview')
+  assert.equal(await page.textContent('#preview-title'), 'Red panda')
+  await page.tap('#reference-dialog [data-close]')
+  await page.tap('#photo-shelf')
   await page.selectOption('#setup-photo-select', 'shopping-bag-lookout')
   await page.selectOption('#piece-count', '150')
   await page.tap('#setup-form [type="submit"]')
@@ -340,6 +420,7 @@ for (const type of [firefox, chromium]) {
     await clickCarry(browser)
     await rotateAndFinish(browser)
     await overlap(browser)
+    await photoPicker(browser)
     await mobile(browser)
     console.log(type.name(), browser.version(), 'passed', url)
   } finally {

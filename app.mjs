@@ -2,7 +2,7 @@ import { currentCutVersion, generatePuzzle, levels, randomFrom, shapes, shuffle 
 import { layoutTable } from './layout.mjs?v=5'
 import { atPoint, positionOf, matchGroups, onTable, validGroups } from './groups.mjs'
 import { createRenderer } from './renderer.mjs?v=2'
-import { starterPhotos } from './photos.mjs'
+import { starterPhotos, imageBank } from './photos.mjs?v=2'
 
 const $ = id => document.getElementById(id)
 const board = $('board')
@@ -16,6 +16,8 @@ const results = $('results-dialog')
 const preview = $('reference-dialog')
 const photoSelect = $('setup-photo-select')
 const photoList = $('photo-list')
+const shelfButton = $('photo-shelf')
+const bankButton = $('image-bank')
 const countSelect = $('piece-count')
 const patternSelect = $('cut-pattern')
 const orientationSelect = $('orientation')
@@ -82,8 +84,8 @@ function isPhoto(photo) {
 
 const savedPhotos = readStorage(keys.photos)
 let uploads = Array.isArray(savedPhotos) ? savedPhotos.filter(isPhoto) : []
-const allPhotos = () => [...starterPhotos, ...uploads]
-const findPhoto = id => allPhotos().find(photo => photo.id === id)
+const photoShelf = () => [...starterPhotos, ...uploads]
+const findPhoto = id => imageBank.find(photo => photo.id === id) || photoShelf().find(photo => photo.id === id)
 const newSeed = () => crypto.getRandomValues(new Uint32Array(1))[0]
 
 function newGame(photoId, settings, generated, preferences = {}) {
@@ -487,7 +489,6 @@ function clearSelection({ restore = true, focus = false } = {}) {
   const { group, origin } = selected
   selected = null
   rotation = null
-  board.removeAttribute('data-selected')
   board.removeAttribute('data-carrying')
   group.node.setAttribute('aria-pressed', 'false')
   if (restore) {
@@ -508,7 +509,6 @@ function selectPiece(id, keyboard) {
     groups.delete(group)
     groups.add(group)
     looseLayer.append(group.node)
-    board.setAttribute('data-selected', '')
     repaint()
   } else selected.id = id
   board.focus({ preventScroll: true })
@@ -1002,6 +1002,8 @@ function showDialog(dialog) {
 function openSetup(photoId = game.photoId) {
   cancelGesture()
   clearSelection()
+  shelfButton.value = starterPhotos[0].id
+  bankButton.value = imageBank[0].id
   fillPhotoSelect(photoId)
   countSelect.value = levels.includes(game.count) ? game.count : 150
   patternSelect.value = game.pattern
@@ -1013,15 +1015,33 @@ function openSetup(photoId = game.photoId) {
 }
 
 function fillPhotoSelect(photoId) {
-  const photos = allPhotos()
+  const bank = imageBank.some(photo => photo.id === photoId)
+  const photos = bank ? imageBank : photoShelf()
+  bankButton.setAttribute('aria-pressed', bank)
+  shelfButton.setAttribute('aria-pressed', !bank)
   photoSelect.replaceChildren(...photos.map(photo => new Option(photo.name, photo.id)))
   photoSelect.value = photoId
   renderPhotoShelf(photos)
 }
 
+for (const button of [shelfButton, bankButton]) {
+  button.addEventListener('click', () => {
+    fillPhotoSelect(button.value)
+    refreshSetupPhoto()
+  })
+}
+
 function refreshSetupPhoto() {
   const photo = findPhoto(photoSelect.value)
-  setPhoto($('setup-img'), photo, true)
+  const bank = imageBank.includes(photo)
+  const collection = bank ? bankButton : shelfButton
+  collection.value = photo.id
+  setPhoto($('setup-img'), photo)
+  $('photo-credit').hidden = !bank
+  if (bank) {
+    $('photo-source').href = photo.creditUrl
+    $('photo-source').textContent = photo.author
+  }
   for (const button of photoList.children) {
     if (button.dataset.photo === photo.id) button.setAttribute('aria-current', 'true')
     else button.removeAttribute('aria-current')
@@ -1079,16 +1099,16 @@ $('setup-form').addEventListener('submit', event => {
   announce(photo.name + ' puzzle started with ' + puzzle.pieces.length + ' pieces.')
 })
 
-function openReference() {
+function openReference(photo) {
   cancelGesture()
-  const photo = activePhoto()
   clearSelection()
   $('preview-title').textContent = photo.name
   setPhoto($('preview-img'), photo)
   showDialog(preview)
 }
 
-$('preview-photo').addEventListener('click', openReference)
+$('preview-photo').addEventListener('click', () => openReference(activePhoto()))
+$('setup-preview').addEventListener('click', () => openReference(findPhoto(photoSelect.value)))
 for (const dialog of [setup, preview, results]) {
   dialog.querySelector('[data-close]').addEventListener('click', () => dialog.close())
   dialog.addEventListener('close', syncClock)
@@ -1189,11 +1209,11 @@ async function importPhoto(file) {
 }
 
 function offerImportedPuzzle(photoId) {
+  if (preview.open) preview.close()
   if (setup.open) {
     fillPhotoSelect(photoId)
     refreshSetupPhoto()
   } else {
-    if (preview.open) preview.close()
     if (results.open) results.close()
     openSetup(photoId)
   }
@@ -1210,6 +1230,7 @@ $('remove-photo').addEventListener('click', () => {
     return
   }
   uploads = next
+  shelfButton.value = starterPhotos[0].id
   fillPhotoSelect(game.photoId)
   refreshSetupPhoto()
   photoSelect.focus()
