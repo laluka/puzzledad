@@ -329,6 +329,11 @@ async function photoPicker(browser) {
     assert.equal(await page.getAttribute('#setup-img', 'alt'), photo.alt)
     assert.equal(await tile.locator('img').getAttribute('src'), photo.thumbnail)
     await tile.locator('img').evaluate(img => img.decode())
+    // Firefox can resolve decode() for the previous image during a pending load.
+    await page.waitForFunction(() => {
+      const img = document.querySelector('#setup-img')
+      return img.complete && img.currentSrc === img.src
+    })
     assert.deepEqual(await page.locator('#setup-img').evaluate(async img => {
       await img.decode()
       return [img.getAttribute('src'), img.naturalWidth, img.naturalHeight]
@@ -384,6 +389,8 @@ async function mobile(browser) {
   }
   await page.tap('#new-game')
   await page.tap('#image-bank')
+  assert.equal(await page.locator('#setup-dialog').evaluate(dialog =>
+    dialog.scrollWidth === dialog.clientWidth && dialog.scrollHeight === dialog.clientHeight), true)
   await page.tap('[data-photo="red-panda"]')
   await page.tap('#setup-preview')
   assert.equal(await page.textContent('#preview-title'), 'Red panda')

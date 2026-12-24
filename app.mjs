@@ -253,9 +253,21 @@ function toast(message) {
   toastTimeout = setTimeout(() => { target.hidden = true }, 4300)
 }
 
-function setPhoto(node, photo, thumbnail = false) {
-  node.src = thumbnail ? (photo.thumbnail || photo.source) : photo.source
-  node.alt = thumbnail ? '' : (photo.alt || photo.name)
+function photoImage(photo, id) {
+  const node = new Image()
+  node.id = id
+  node.alt = photo.alt || photo.name
+  node.src = photo.source
+  return node
+}
+
+function photoThumbnail(photo, loading = 'eager') {
+  const node = new Image()
+  node.alt = ''
+  node.loading = loading
+  node.decoding = 'async'
+  node.src = photo.thumbnail || photo.source
+  return node
 }
 
 function renderPhotoShelf(photos) {
@@ -265,11 +277,7 @@ function renderPhotoShelf(photos) {
     button.dataset.photo = photo.id
     button.title = photo.name
     button.setAttribute('aria-label', 'Choose ' + photo.name)
-    const image = element('img')
-    image.loading = 'lazy'
-    image.decoding = 'async'
-    setPhoto(image, photo, true)
-    button.append(image)
+    button.append(photoThumbnail(photo, 'lazy'))
     button.addEventListener('click', () => {
       photoSelect.value = photo.id
       refreshSetupPhoto()
@@ -1036,7 +1044,10 @@ function refreshSetupPhoto() {
   const bank = imageBank.includes(photo)
   const collection = bank ? bankButton : shelfButton
   collection.value = photo.id
-  setPhoto($('setup-img'), photo)
+  // Reusing an <img> can show the previous choice while its replacement loads.
+  // Keep the new thumbnail visible under the full image until it is ready.
+  const images = photo.thumbnail ? [photoThumbnail(photo)] : []
+  $('setup-preview').replaceChildren(...images, photoImage(photo, 'setup-img'), icon('expand'))
   $('photo-credit').hidden = !bank
   if (bank) {
     $('photo-source').href = photo.creditUrl
@@ -1103,7 +1114,7 @@ function openReference(photo) {
   cancelGesture()
   clearSelection()
   $('preview-title').textContent = photo.name
-  setPhoto($('preview-img'), photo)
+  $('preview-img').replaceWith(photoImage(photo, 'preview-img'))
   showDialog(preview)
 }
 

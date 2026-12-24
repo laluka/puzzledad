@@ -7,8 +7,8 @@
   <meta name="description" content="A quiet jigsaw table for your favorite photos.">
   <title>Puzzle Dad</title>
   <link rel="icon" type="image/svg+xml" href="./assets/puzzle.svg">
-  <link rel="stylesheet" href="./styles.css?v=11">
-  <script type="module" src="./app.mjs?v=10"></script>
+  <link rel="stylesheet" href="./styles.css?v=12">
+  <script type="module" src="./app.mjs?v=11"></script>
 </head>
 <body>
   <svg class="definitions" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -124,6 +124,7 @@
     <form id="setup-form">
       <div class="dialog-head">
         <h2 id="setup-heading">New puzzle</h2>
+        <button type="button" class="button small" id="setup-import"><svg class="icon" aria-hidden="true"><use href="#i-upload"></use></svg>Add photo</button>
         <button type="button" data-close class="icon-button" aria-label="Close new puzzle"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
       </div>
       <div class="photo-picker">
@@ -135,12 +136,8 @@
           <div id="photo-list" class="photo-list" role="group" aria-label="Puzzle photos"></div>
         </div>
         <div class="setup-photo">
-          <button type="button" id="setup-preview" aria-label="Enlarge selected photo" title="Enlarge selected photo">
-            <img id="setup-img" alt="">
-            <svg class="icon" aria-hidden="true"><use href="#i-expand"></use></svg>
-          </button>
-          <label for="setup-photo-select">Photo<select id="setup-photo-select"></select></label>
-          <button type="button" class="button small" id="setup-import"><svg class="icon" aria-hidden="true"><use href="#i-upload"></use></svg>Add photo</button>
+          <button type="button" id="setup-preview" aria-label="Enlarge selected photo" title="Enlarge selected photo"></button>
+          <label for="setup-photo-select"><span>Photo</span><select id="setup-photo-select"></select></label>
           <p class="photo-credit" id="photo-credit" hidden>
             1920 × 1080 · <a href="https://creativecommons.org/publicdomain/zero/1.0/" target="_blank" rel="noopener noreferrer">CC0</a> · <a id="photo-source" target="_blank" rel="noopener noreferrer"></a>
           </p>
